@@ -39,6 +39,8 @@ public final class RhStreamPanel {
     private String monitorFingerprint="";private boolean trackingVolume;
     private SeekBar volume;
     private LinearLayout monitorList;
+    private Switch localCursorSwitch;
+    private boolean bindingLocalCursor;
     private Button mode, pan, audio, refresh;
     private Switch scrollModeSwitch,floatingKeyboardSwitch,clickScrollModeSwitch,keyboardButtonSwitch,keyboardLayoutSwitch;
     private boolean bindingKeyboardLayout;
@@ -155,6 +157,17 @@ public final class RhStreamPanel {
         android.graphics.drawable.StateListDrawable scrollFocus=new android.graphics.drawable.StateListDrawable();scrollFocus.addState(new int[]{-android.R.attr.state_enabled},surface(surfaceColor,null,10));scrollFocus.addState(new int[]{android.R.attr.state_pressed},surface(selectedColor,"#5274e8",10));scrollFocus.addState(new int[]{android.R.attr.state_focused},surface(selectedColor,"#5274e8",10));scrollFocus.addState(new int[]{},surface(surfaceColor,null,10));scrollModeSwitch.setBackground(scrollFocus);
         styleSwitch(scrollModeSwitch);
         scrollModeSwitch.setOnCheckedChangeListener((view,checked)->{if(!bindingScrollMode&&ownsVisible(view))send("stream.scroll.set",RhActions.obj("enabled",checked));});LinearLayout.LayoutParams scrollModeLayout=new LinearLayout.LayoutParams(-1,dp(48));scrollModeLayout.topMargin=dp(8);input.addView(scrollModeSwitch,scrollModeLayout);TextView scrollHelp=text("单击中键 · 四向滚动",12);scrollHelp.setTextColor(Color.parseColor(mutedColor));scrollHelp.setPadding(dp(4),0,dp(4),0);input.addView(scrollHelp);
+        localCursorSwitch = new Switch(context);
+        localCursorSwitch.setText("触控板本地光标");
+        localCursorSwitch.setTextColor(Color.parseColor(inkColor));
+        localCursorSwitch.setTextSize(14);
+        localCursorSwitch.setShowText(false);
+        localCursorSwitch.setTag("stream.cursor.local.set");
+        styleSwitch(localCursorSwitch);
+        localCursorSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (!bindingLocalCursor && ownsVisible(view)) send("stream.cursor.local.set", RhActions.obj("enabled", checked));
+        });
+        input.addView(localCursorSwitch, new LinearLayout.LayoutParams(-1, dp(48)));
         clickScrollModeSwitch=new Switch(context);clickScrollModeSwitch.setText("点击与滚动");clickScrollModeSwitch.setContentDescription("点击与滚动");clickScrollModeSwitch.setTextColor(Color.parseColor(inkColor));clickScrollModeSwitch.setTextSize(14);clickScrollModeSwitch.setShowText(false);clickScrollModeSwitch.setSwitchMinWidth(dp(44));clickScrollModeSwitch.setMinHeight(dp(48));clickScrollModeSwitch.setPadding(dp(4),0,dp(4),0);clickScrollModeSwitch.setTag("stream.click-scroll.set");
         android.graphics.drawable.StateListDrawable clickFocus=new android.graphics.drawable.StateListDrawable();clickFocus.addState(new int[]{-android.R.attr.state_enabled},surface(surfaceColor,null,10));clickFocus.addState(new int[]{android.R.attr.state_pressed},surface(selectedColor,"#5274e8",10));clickFocus.addState(new int[]{android.R.attr.state_focused},surface(selectedColor,"#5274e8",10));clickFocus.addState(new int[]{},surface(surfaceColor,null,10));clickScrollModeSwitch.setBackground(clickFocus);styleSwitch(clickScrollModeSwitch);
         clickScrollModeSwitch.setOnCheckedChangeListener((view,checked)->{if(!bindingClickScrollMode&&ownsVisible(view))send("stream.click-scroll.set",RhActions.obj("enabled",checked));});LinearLayout.LayoutParams clickScrollLayout=new LinearLayout.LayoutParams(-1,dp(48));clickScrollLayout.topMargin=dp(8);input.addView(clickScrollModeSwitch,clickScrollLayout);TextView clickScrollHelp=text("轻点点击 · 单指滚动 · 双指拖动",12);clickScrollHelp.setTextColor(Color.parseColor(mutedColor));clickScrollHelp.setPadding(dp(4),0,dp(4),0);input.addView(clickScrollHelp);
@@ -378,7 +391,7 @@ public final class RhStreamPanel {
         enabled(audio,connected&&!busy);enabled(volume,connected&&!busy);enabled(refresh,connected&&!busy&&!windowCapture);
         enabled(stats,connected&&!busy);updateFeedback(group,message,failure);
         enabled(scrollModeSwitch,connected&&!busy);
-        enabled(clickScrollModeSwitch,connected&&!busy);
+        enabled(clickScrollModeSwitch,connected&&!busy);enabled(localCursorSwitch,connected&&!busy&&shownTrackpad);
         enabled(floatingKeyboardSwitch,connected&&!busy);
         enabled(keyboardButtonSwitch,connected&&!busy);
         enabled(keyboardLayoutSwitch,connected&&!busy);
@@ -403,6 +416,11 @@ public final class RhStreamPanel {
         handle.setCompoundDrawablesRelative(handle.getCompoundDrawablesRelative()[0],null,marker,null);handle.setContentDescription((isExpanded()?"收起控制":"控制")+(networkWarning.isEmpty()?"":"，"+networkWarning));
     }
     public void updateScrollMode(boolean enabled){if(disposed)return;scrollMode=enabled;if(panel==null)return;bindingScrollMode=true;try{scrollModeSwitch.setChecked(enabled);}finally{bindingScrollMode=false;}}
+    public void updateLocalCursor(boolean enabled){
+        if(localCursorSwitch==null)return;
+        bindingLocalCursor=true;
+        try{localCursorSwitch.setChecked(enabled);}finally{bindingLocalCursor=false;}
+    }
     public void updateClickScrollMode(boolean enabled){if(disposed)return;clickScrollMode=enabled;if(panel==null)return;bindingClickScrollMode=true;try{clickScrollModeSwitch.setChecked(enabled);mode.setText(enabled?"点击与滚动":shownTrackpad?"触控板":"直接点击");}finally{bindingClickScrollMode=false;}}
     public void updateFloatingKeyboard(boolean enabled){if(disposed)return;floatingKeyboard=enabled;if(panel==null)return;bindingFloatingKeyboard=true;try{floatingKeyboardSwitch.setChecked(enabled);}finally{bindingFloatingKeyboard=false;}}
     public void updateKeyboardButton(boolean enabled){if(disposed||panel==null)return;bindingKeyboardButton=true;try{keyboardButtonSwitch.setChecked(enabled);}finally{bindingKeyboardButton=false;}}

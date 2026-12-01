@@ -18,10 +18,55 @@ import static org.junit.Assert.*;
 public class RhClickScrollModeTest {
     final List<String> buttons=new ArrayList<>();final List<Short> vertical=new ArrayList<>(),horizontal=new ArrayList<>();
     final List<String> positions=new ArrayList<>();View surface;RhTouchController touch;
+    final List<String> relativeMoves=new ArrayList<>();
+    @Test public void trackpadCursorUsesVideoCoordinatesAndCanReturnToRelativeMode()throws Exception{
+        create(false,false);
+        touch.setTrackpad(true);
+        event(MotionEvent.ACTION_DOWN,100,100);
+        event(MotionEvent.ACTION_MOVE,160,140);
+        assertEquals(Collections.singletonList("460,340"),positions);
+        assertTrue(relativeMoves.isEmpty());
+        event(MotionEvent.ACTION_UP,160,140);
+        event(MotionEvent.ACTION_DOWN,20,20);
+        event(MotionEvent.ACTION_MOVE,1200,900);
+        assertEquals("799,599",positions.get(positions.size()-1));
+        event(MotionEvent.ACTION_UP,1200,900);
+        touch.setLocalCursorEnabled(false);
+        positions.clear();
+        event(MotionEvent.ACTION_DOWN,100,100);
+        event(MotionEvent.ACTION_MOVE,140,130);
+        assertTrue(positions.isEmpty());
+        assertEquals(Collections.singletonList("40,30"),relativeMoves);
+        event(MotionEvent.ACTION_CANCEL,140,130);
+    }
+    @Test public void localTipAndTransmittedPositionAgreeAfterZoomAndPanning()throws Exception{
+        create(false,false);
+        surface.setPivotX(0);
+        surface.setPivotY(0);
+        surface.setScaleX(2);
+        surface.setScaleY(2);
+        surface.setTranslationX(-150);
+        surface.setTranslationY(-100);
+        RhLocalCursor cursor=new RhLocalCursor(surface);
+        RhTouchController.TouchSink sink=new RhTouchController.TouchSink(){
+            public void position(short x,short y,short w,short h){positions.add(x+","+y);}
+            public void button(byte b,boolean down){fail();}
+            public void relative(short x,short y){fail();}
+            public void scroll(short n){fail();}
+            public void horizontalScroll(short n){fail();}
+        };
+        cursor.remember(300,200,800,600);
+        assertTrue(cursor.move(50,20,2,sink));
+        assertEquals(Collections.singletonList("325,210"),positions);
+        assertEquals(500,cursor.getBounds().left+2);
+        assertEquals(320,cursor.getBounds().top+2);
+        cursor.hide();
+        assertNull(cursor.getCallback());
+    }
     void create(boolean swapped,boolean reverse)throws Exception{
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();FrameLayout root=new FrameLayout(a);surface=new View(a);root.addView(surface,new FrameLayout.LayoutParams(800,600));a.setContentView(root);root.measure(View.MeasureSpec.makeMeasureSpec(800,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(600,View.MeasureSpec.EXACTLY));root.layout(0,0,800,600);
         RhProfile p=RhProfile.fromJson("fixture",RhActions.obj("width",800,"height",600,"fps",30,"bitrateMbps",6,"codec","H.264","statistics",false,"swapButtons",swapped,"reverseScroll",reverse,"trackpad",false));
-        touch=new RhTouchController(new RhTouchController.TouchSink(){public void button(byte b,boolean down){buttons.add(b+":"+down);}public void position(short x,short y,short w,short h){positions.add(x+","+y);}public void relative(short x,short y){fail("Relative pointer movement");}public void scroll(short n){vertical.add(n);}public void horizontalScroll(short n){horizontal.add(n);}},surface,p);touch.setClickScrollMode(true);
+        touch=new RhTouchController(new RhTouchController.TouchSink(){public void button(byte b,boolean down){buttons.add(b+":"+down);}public void position(short x,short y,short w,short h){positions.add(x+","+y);}public void relative(short x,short y){assertTrue(touch.isTrackpad()&&!touch.localCursorEnabled());relativeMoves.add(x+","+y);}public void scroll(short n){vertical.add(n);}public void horizontalScroll(short n){horizontal.add(n);}},surface,p);touch.setClickScrollMode(true);
     }
     void event(int action,float... xy){
         int n=xy.length/2;MotionEvent.PointerProperties[] properties=new MotionEvent.PointerProperties[n];MotionEvent.PointerCoords[] coordinates=new MotionEvent.PointerCoords[n];

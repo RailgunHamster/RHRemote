@@ -12,6 +12,10 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 public final class RhTouchController {
     interface TouchSink {void button(byte button,boolean down);void position(short x,short y,short width,short height);void relative(short x,short y);void scroll(short delta);void horizontalScroll(short delta);}
     private final TouchSink sink;private final View surface;private final boolean swapped;
+    private final RhLocalCursor cursor;
+    private boolean localCursorEnabled = true;
+    public boolean localCursorEnabled(){return localCursorEnabled;}
+    public void setLocalCursorEnabled(boolean enabled){cursor.hide();localCursorEnabled=enabled;}
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final float slop,scrollSlop;private final boolean reverseScroll;private boolean active,multi,drag,secondary,primary,middle,trackpad,panMode,scrollMode;
     // Match Moonlight's absolute two-finger scroll gain: high-res wheel units per
@@ -24,11 +28,11 @@ public final class RhTouchController {
     private java.util.function.DoubleConsumer transformListener;
     private final Runnable longPress=()->{if(active&&!multi&&!drag&&!panMode&&!scrollMode){secondary=true;button(false,true);}};
     public RhTouchController(NvConnection c,View view,RhProfile profile){this(new TouchSink(){public void button(byte b,boolean down){if(down)c.sendMouseButtonDown(b);else c.sendMouseButtonUp(b);}public void position(short x,short y,short w,short h){c.sendMousePosition(x,y,w,h);}public void relative(short x,short y){c.sendMouseMove(x,y);}public void scroll(short delta){c.sendMouseHighResScroll(delta);}public void horizontalScroll(short delta){c.sendMouseHighResHScroll(delta);}},view,profile);}
-    RhTouchController(TouchSink output,View view,RhProfile profile){sink=output;surface=view;swapped=profile.swapButtons;trackpad=profile.trackpad;reverseScroll=profile.reverseScroll;float density=view.getResources().getDisplayMetrics().density;slop=12*density;scrollSlop=ViewConfiguration.get(view.getContext()).getScaledTouchSlop();surface.setPivotX(0);surface.setPivotY(0);}
-    private void button(boolean main,boolean down){byte b=(main^swapped)?MouseButtonPacket.BUTTON_LEFT:MouseButtonPacket.BUTTON_RIGHT;sink.button(b,down);}
+    RhTouchController(TouchSink output,View view,RhProfile profile){sink=output;surface=view;cursor=new RhLocalCursor(view);swapped=profile.swapButtons;trackpad=profile.trackpad;reverseScroll=profile.reverseScroll;float density=view.getResources().getDisplayMetrics().density;slop=12*density;scrollSlop=ViewConfiguration.get(view.getContext()).getScaledTouchSlop();surface.setPivotX(0);surface.setPivotY(0);}
+    private void button(boolean main,boolean down){if(down&&trackpad&&localCursorEnabled&&!panMode&&!scrollMode)cursor.sendPosition(sink);byte b=(main^swapped)?MouseButtonPacket.BUTTON_LEFT:MouseButtonPacket.BUTTON_RIGHT;sink.button(b,down);}
     private float sx(View source,MotionEvent e,int i){return source==surface?e.getX(i)*scale+surface.getLeft()+panX:e.getX(i);}
     private float sy(View source,MotionEvent e,int i){return source==surface?e.getY(i)*scale+surface.getTop()+panY:e.getY(i);}
-    private void position(float x,float y){float px=(x-surface.getLeft()-panX)/scale,py=(y-surface.getTop()-panY)/scale;int w=surface.getWidth(),h=surface.getHeight();if(w>0&&h>0)sink.position((short)Math.max(0,Math.min(w,px)),(short)Math.max(0,Math.min(h,py)),(short)w,(short)h);}
+    private void position(float x,float y){float px=(x-surface.getLeft()-panX)/scale,py=(y-surface.getTop()-panY)/scale;int w=surface.getWidth(),h=surface.getHeight();cursor.remember(px,py,w,h);if(w>0&&h>0)sink.position((short)Math.max(0,Math.min(w,px)),(short)Math.max(0,Math.min(h,py)),(short)w,(short)h);}
     private void apiPosition(float x,float y){position(x*scale+surface.getLeft()+panX,y*scale+surface.getTop()+panY);}
     public void setTransformListener(java.util.function.DoubleConsumer listener){transformListener=listener;}
     private void transform(){panX=Math.max(surface.getWidth()*(1-scale),Math.min(0,panX));panY=Math.max(surface.getHeight()*(1-scale),Math.min(0,panY));surface.setScaleX(scale);surface.setScaleY(scale);surface.setTranslationX(panX);surface.setTranslationY(panY);if(transformListener!=null)transformListener.accept(scale);}
@@ -44,7 +48,7 @@ public final class RhTouchController {
     public float scale(){return scale;}
     public org.json.JSONObject viewTransform(){return RhActions.obj("scale",scale,"x",panX,"y",panY);}
     public org.json.JSONObject surfaceSize(){return RhActions.obj("width",surface.getWidth(),"height",surface.getHeight());}
-    public void cancel(){handler.removeCallbacksAndMessages(null);sequence++;if(primary){button(true,false);primary=false;}if(secondary){button(false,false);secondary=false;}if(middle){sink.button(MouseButtonPacket.BUTTON_MIDDLE,false);middle=false;}active=drag=multi=false;wheelX=wheelY=0;scrollAxes=0;}
+    public void cancel(){cursor.hide();handler.removeCallbacksAndMessages(null);sequence++;if(primary){button(true,false);primary=false;}if(secondary){button(false,false);secondary=false;}if(middle){sink.button(MouseButtonPacket.BUTTON_MIDDLE,false);middle=false;}active=drag=multi=false;wheelX=wheelY=0;scrollAxes=0;}
     private void middleClick(){sink.button(MouseButtonPacket.BUTTON_MIDDLE,true);middle=true;long token=++sequence;handler.postDelayed(()->{if(sequence==token&&middle){sink.button(MouseButtonPacket.BUTTON_MIDDLE,false);middle=false;}},80);}
     private void scrollBy(float dx,float dy){float direction=reverseScroll?-1:1;wheelX-=dx*SCROLL_SCALE*direction;wheelY+=dy*SCROLL_SCALE*direction;int horizontal=Math.max(-32767,Math.min(32767,(int)wheelX)),vertical=Math.max(-32767,Math.min(32767,(int)wheelY));if(horizontal!=0){sink.horizontalScroll((short)horizontal);wheelX-=horizontal;}if(vertical!=0){sink.scroll((short)vertical);wheelY-=vertical;}}
     private void scrollTouch(float x,float y){
@@ -98,7 +102,7 @@ public final class RhTouchController {
             if(clickScrollMode){if(!secondary)scrollTouchSamples(source,e);return true;}
             if(scrollMode){scrollTouchSamples(source,e);return true;}
             if(panMode){panX+=x-lastX;panY+=y-lastY;transform();}
-            else if(trackpad){if(Math.hypot(x-downX,y-downY)>slop){handler.removeCallbacks(longPress);drag=true;}if(drag)sink.relative((short)(x-lastX),(short)(y-lastY));}
+            else if(trackpad){if(Math.hypot(x-downX,y-downY)>slop){handler.removeCallbacks(longPress);drag=true;}if(drag&&(!localCursorEnabled||!cursor.move(x-lastX,y-lastY,scale,sink)))sink.relative((short)(x-lastX),(short)(y-lastY));}
             else if(!secondary){if(!drag&&Math.hypot(x-downX,y-downY)>slop){handler.removeCallbacks(longPress);position(downX,downY);button(true,true);primary=true;drag=true;}if(drag)position(x,y);}
             lastX=x;lastY=y;return true;
         }

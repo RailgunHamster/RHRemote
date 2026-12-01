@@ -99,6 +99,9 @@ pub(crate) fn server_info_at(address:&str,port:u16,cancel:Arc<AtomicBool>,timeou
             }
             _ => "无法访问设备，请确认地址、网络和 Sunshine 状态".to_string(),
         })?;
+    if response.status() != 200 {
+        return Err("设备信息 HTTP 响应异常".into());
+    }
     let mut body = String::new();
     response
         .into_reader()

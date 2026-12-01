@@ -38,6 +38,7 @@ public final class RhActions {
         try {
             try(InputStream in=context.getAssets().open("rhremote-actions.json")){catalog=new JSONArray(new String(read(in,32768),StandardCharsets.UTF_8));}
             ensureCatalogAction("stream.scroll.set","滚动模式",obj("enabled","boolean"));
+            ensureCatalogAction("stream.cursor.local.set","触控板本地光标",obj("enabled","boolean"));
             ensureCatalogAction("stream.click-scroll.set","点击与滚动",obj("enabled","boolean"));
             ensureCatalogAction("stream.shortcut.pin.set","设置外置快捷键",obj("shortcut","string","pinned","optional boolean"));
             ensureCatalogAction("stream.overlay.move","移动外层悬浮按钮",obj("id","string","x","number","y","number"));

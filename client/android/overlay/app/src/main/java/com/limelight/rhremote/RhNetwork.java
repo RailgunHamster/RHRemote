@@ -48,7 +48,7 @@ public final class RhNetwork {
     }
     private static volatile JSONObject last=new JSONObject();
     private static final java.util.concurrent.ConcurrentHashMap<String,Long> LEARNED=new java.util.concurrent.ConcurrentHashMap<>();
-    private static final ExecutorService PROBES=new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(16),new ThreadPoolExecutor.AbortPolicy());
+    private static final ExecutorService PROBES=new ThreadPoolExecutor(8,8,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(16),new ThreadPoolExecutor.AbortPolicy());
     public static JSONObject state(){try{return new JSONObject(last.toString());}catch(JSONException e){return new JSONObject();}}
     public static void validate(String value)throws IOException {
         if(value.matches("rhr:[0-9a-fA-F]{64}"))return;
@@ -163,7 +163,10 @@ public final class RhNetwork {
         // Android's platform client closes an established body read on disconnect;
         // verify this on Android rather than substituting the host JVM's HTTP stack.
         try(RhCancellation.Watch request=operation==null?null:operation.watch(connection::disconnect)){
-            checkpoint(operation);try(InputStream in=connection.getInputStream()){return readServerInfo(in,address,uuid,operation,evidence);}
+            checkpoint(operation);
+            int status=connection.getResponseCode();
+            if(status!=HttpURLConnection.HTTP_OK)throw new IOException("serverinfo_http_status_"+status);
+            try(InputStream in=connection.getInputStream()){return readServerInfo(in,address,uuid,operation,evidence);}
         }finally{connection.disconnect();}
     }
     private static String readServerInfo(InputStream in,String address,String uuid,RhCancellation operation,java.util.function.Consumer<String> evidence)throws Exception{
@@ -190,7 +193,9 @@ public final class RhNetwork {
         JSONArray attempts=new JSONArray();String selected=null,selectedRemote="",chosenRoute="",chosenPath="unknown";int offset=0,excludedCandidates=0;
         final boolean capture=options!=null&&options.optBoolean("readOnlyDeviceCheck");final java.util.concurrent.ConcurrentHashMap<String,String> evidence=capture?new java.util.concurrent.ConcurrentHashMap<>():null;
         String retainedRelay="";
-        try{for(String route:proxyRemote?java.util.Collections.singletonList("relay"):profile.routeOrder) {
+        List<String> routes=proxyRemote?Collections.singletonList("relay"):profile.routeOrder;
+        try{for(int routeIndex=0;routeIndex<routes.size();routeIndex++) {
+            String route=routes.get(routeIndex);
             if(proxyRemote&&!route.equals("relay"))continue;
             checkpoint(operation);
             if(route.equals("punch_direct")||route.equals("relay")) {
@@ -217,22 +222,35 @@ public final class RhNetwork {
                 }
                 if(selected!=null)break;continue;
             }
-            // Another Android app's VPN path cannot be inferred from its IP.
-            // Tailscale candidates therefore belong to the explicit unknown bucket.
-            List<String> group=new ArrayList<>();for(String address:candidates){String kind=kind(address);if(route.equals("lan")&&(kind.equals("lan")||kind.equals("auto"))||route.equals("public_direct")&&kind.equals("internet")||route.equals("tailscale_relay")&&kind.equals("tailscale")){if(RhRecoveryPolicy.excluded(failed,route,address)){excludedCandidates++;continue;}group.add(address);}}
-            if(group.isEmpty())continue;
-            // An intervening usable route has priority over the retained relay.
-            // Dispose before its probes, so a rejected tunnel cannot survive into it.
+            List<List<DirectAddress>> groups=new ArrayList<>();
+            for(int i=routeIndex;i<routes.size();i++){
+                String candidateRoute=routes.get(i);
+                if(candidateRoute.equals("relay")||candidateRoute.equals("punch_direct")){
+                    // A tunnel is created only at its configured priority, never speculatively.
+                    boolean usable=false;
+                    for(String address:candidates)if(kind(address).equals("transport")&&!RhRecoveryPolicy.excluded(failed,candidateRoute,address))usable=true;
+                    if(usable)break;
+                }
+                routeIndex=i;
+                List<DirectAddress> group=new ArrayList<>();
+                for(String address:candidates){
+                    String kind=kind(address);
+                    boolean match=candidateRoute.equals("lan")&&(kind.equals("lan")||kind.equals("auto"))
+                        ||candidateRoute.equals("public_direct")&&kind.equals("internet")
+                        ||candidateRoute.equals("tailscale_relay")&&kind.equals("tailscale");
+                    if(!match)continue;
+                    if(RhRecoveryPolicy.excluded(failed,candidateRoute,address)){excludedCandidates++;continue;}
+                    group.add(new DirectAddress(candidateRoute,address));
+                }
+                if(!group.isEmpty())groups.add(group);
+            }
+            if(groups.isEmpty())continue;
             if(!retainedRelay.isEmpty()){RhTunnel.stop();retainedRelay="";}
-            int timeoutMs=probeTimeoutMs(route);
-            CompletionService<JSONObject> queue=new ExecutorCompletionService<>(PROBES);List<Future<JSONObject>> tasks=new ArrayList<>();List<Probe> probes=new ArrayList<>();for(int i=0;i<group.size();i++)probes.add(new Probe());
-            long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(2L*timeoutMs+200),grace=end;long best=Long.MAX_VALUE;
-            try(RhCancellation.Watch request=operation==null?null:operation.watch(()->{for(Probe probe:probes)probe.cancel();})) {
-                for(int i=0;i<group.size();i++){String address=group.get(i);Probe probe=probes.get(i);tasks.add(RhProbeWork.submit(queue,()->{long at=System.nanoTime();try{if(capture)check(address,source.uuid,47989,probe,timeoutMs,body->evidence.put(address,body));else check(address,source.uuid,47989,probe,timeoutMs);return RhActions.obj("address",address,"route",route,"ok",true,"timeoutMs",timeoutMs,"elapsedMs",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-at));}catch(Exception e){return RhActions.obj("address",address,"route",route,"ok",false,"retryable",unavailable(e),"failureKind",failureKind(e),"timeoutMs",timeoutMs,"error",e.getMessage(),"elapsedMs",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-at));}},operation));}
-                for(int remaining=tasks.size();remaining>0;){checkpoint(operation);long wait=Math.min(end,grace)-System.nanoTime();if(wait<=0)break;Future<JSONObject> future=queue.poll(Math.min(wait,TimeUnit.MILLISECONDS.toNanos(50)),TimeUnit.NANOSECONDS);if(future==null)continue;remaining--;JSONObject result=future.get();attempts.put(result);if(result.optBoolean("ok")&&result.getLong("elapsedMs")<best){best=result.getLong("elapsedMs");selected=result.getString("address");grace=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(50);}}
-                if(selected==null)for(String address:group){boolean recorded=false;for(int i=0;i<attempts.length();i++){JSONObject row=attempts.getJSONObject(i);if(route.equals(row.optString("route"))&&address.equals(row.optString("address")))recorded=true;}if(!recorded)attempts.put(RhActions.obj("address",address,"route",route,"ok",false,"retryable",true,"error","probe_deadline","timeoutMs",timeoutMs));}
-            }finally{for(Probe probe:probes)probe.cancel();for(Future<?> future:tasks)future.cancel(true);}
-            if(selected!=null){selectedRemote=selected;chosenRoute=route;chosenPath=route.equals("tailscale_relay")?"unknown":"direct";offset=0;break;}
+            JSONObject hit=raceDirect(groups,source.uuid,47989,operation,evidence,attempts);
+            if(hit!=null){
+                selected=hit.getString("address");selectedRemote=selected;chosenRoute=hit.getString("route");
+                chosenPath=chosenRoute.equals("tailscale_relay")?"unknown":"direct";offset=0;break;
+            }
         }}finally{if(!retainedRelay.isEmpty())RhTunnel.stop();}
         checkpoint(operation);last=RhActions.obj("uuid",source.uuid,"selectedAddress",selected==null?JSONObject.NULL:selected,"remoteAddress",selectedRemote,"attempts",attempts,"route",chosenRoute,"routeOrder",new JSONArray(profile.routeOrder),"path",chosenPath,"portOffset",offset,"elapsedMs",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-began),"mediaUdp","not_tested");
         RhStatistics.event(selected==null?"network_resolve_failed":"network_resolve_end",-1,last);
@@ -240,6 +258,71 @@ public final class RhNetwork {
         ComputerDetails resolved=capture?new RhDeviceCheck.Resolved(source,evidence.get(selected)):new ComputerDetails(source);resolved.activeAddress=new ComputerDetails.AddressTuple(selected.replace("[","").replace("]",""),47989+offset);resolved.manualAddress=resolved.activeAddress;resolved.state=ComputerDetails.State.ONLINE;
         if(options==null&&!selected.equals("127.77.0.2")&&source.serverCert!=null)learn(c.getApplicationContext(),source,selected);
         return resolved;
+    }
+    static final class DirectAddress {
+        final String route,address;
+        DirectAddress(String route,String address){this.route=route;this.address=address;}
+    }
+
+    static JSONObject raceDirect(List<List<DirectAddress>> groups,String uuid,int port,RhCancellation operation,
+            Map<String,String> evidence,JSONArray attempts)throws Exception {
+        CompletionService<JSONObject> queue=new ExecutorCompletionService<>(PROBES);
+        List<Future<JSONObject>> tasks=new ArrayList<>();
+        List<Probe> probes=new ArrayList<>();
+        // Lower tiers enter after a head start. Near-simultaneous UUID matches use the configured order.
+        int next=0,running=0,bestRank=Integer.MAX_VALUE;
+        long launchAt=0,deadline=0,chooseAt=Long.MAX_VALUE;
+        JSONObject best=null;
+        try {
+            while(true){
+                checkpoint(operation);
+                long now=System.nanoTime();
+                if(best!=null&&(running==0||now>=chooseAt))break;
+                if(best==null&&next<groups.size()&&(running==0||now>=launchAt)){
+                    final int rank=next++;
+                    for(DirectAddress entry:groups.get(rank)){
+                        Probe probe=new Probe();probes.add(probe);
+                        int timeout=probeTimeoutMs(entry.route);
+                        deadline=Math.max(deadline,now+TimeUnit.MILLISECONDS.toNanos(2L*timeout+200));
+                        tasks.add(RhProbeWork.submit(queue,()->{
+                            long start=System.nanoTime();
+                            try(RhCancellation.Watch watch=operation==null?null:operation.watch(probe::cancel)){
+                                check(entry.address,uuid,port,probe,timeout,evidence==null?null:body->evidence.put(entry.address,body));
+                                return RhActions.obj("route",entry.route,"address",entry.address,"rank",rank,"ok",true,"timeoutMs",timeout,
+                                        "elapsedMs",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));
+                            }catch(Exception error){
+                                return RhActions.obj("route",entry.route,"address",entry.address,"rank",rank,"ok",false,
+                                        "retryable",unavailable(error),"failureKind",failureKind(error),"error",error.getMessage(),
+                                        "timeoutMs",timeout,"elapsedMs",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));
+                            }
+                        },operation));
+                        running++;
+                    }
+                    launchAt=now+TimeUnit.MILLISECONDS.toNanos(200);
+                }
+                if(running==0||now>=deadline)break;
+                long wake=Math.min(deadline,chooseAt);
+                if(best==null&&next<groups.size())wake=Math.min(wake,launchAt);
+                Future<JSONObject> done=queue.poll(Math.min(TimeUnit.MILLISECONDS.toNanos(25),Math.max(0,wake-now)),TimeUnit.NANOSECONDS);
+                if(done==null)continue;
+                running--;
+                JSONObject row=done.get();attempts.put(row);
+                int rank=row.getInt("rank");
+                if(row.optBoolean("ok")&&(rank<bestRank||rank==bestRank&&row.getLong("elapsedMs")<best.getLong("elapsedMs"))){
+                    best=row;bestRank=rank;
+                    chooseAt=Math.min(chooseAt,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(rank==0?50:75));
+                }
+            }
+            if(best==null)for(List<DirectAddress> group:groups)for(DirectAddress entry:group){
+                boolean recorded=false;
+                for(int i=0;i<attempts.length();i++){JSONObject row=attempts.getJSONObject(i);if(entry.route.equals(row.optString("route"))&&entry.address.equals(row.optString("address"))){recorded=true;break;}}
+                if(!recorded)attempts.put(RhActions.obj("route",entry.route,"address",entry.address,"ok",false,"retryable",true,"error","probe_deadline","timeoutMs",probeTimeoutMs(entry.route)));
+            }
+            return best;
+        }finally{
+            for(Probe probe:probes)probe.cancel();
+            for(Future<?> task:tasks)task.cancel(true);
+        }
     }
     public static void learn(Context context,ComputerDetails source,String address){
         if(source.uuid==null||source.serverCert==null||address.equals("127.77.0.2"))return;

@@ -69,9 +69,6 @@ fn cli_cancelable(args: &[&str],cancel:&std::sync::atomic::AtomicBool) -> Option
         std::thread::sleep(Duration::from_millis(15));
     }
 }
-fn probe(address: &str, uuid: &str) -> Result<(), &'static str> {
-    probe_at(address, uuid, 47989)
-}
 fn probe_at(address: &str, uuid: &str, port: u16) -> Result<(), &'static str> {
     let authority = if address.contains(':') && !address.starts_with('[') {
         format!("[{address}]")
@@ -120,6 +117,182 @@ fn diagnostic_probe_at(address:&str,uuid:&str,port:u16,cancel:std::sync::Arc<std
     let actual=document.descendants().find(|n|n.has_tag_name("uniqueid")).and_then(|n|n.text()).ok_or("uuid_missing")?;
     if !actual.eq_ignore_ascii_case(uuid){return Err("uuid_mismatch");}Ok(())
 }
+#[derive(Clone)]
+struct DirectGroup {
+    route: String,
+    addresses: Vec<String>,
+}
+
+fn direct_groups(
+    routes: &[String],
+    addresses: &[String],
+    failed: &[crate::recovery::FailedRoute],
+) -> Vec<DirectGroup> {
+    routes
+        .iter()
+        .filter_map(|route| {
+            let addresses: Vec<_> = addresses
+                .iter()
+                .filter(|a| {
+                    let kind = network::kind(a);
+                    kind != "transport"
+                        && (if kind == "tailscale" {
+                            route.starts_with("tailscale")
+                        } else {
+                            network::address_route(a) == route
+                        })
+                        && !failed.iter().any(|f| f.address == **a && f.route == *route)
+                })
+                .cloned()
+                .collect();
+            (!addresses.is_empty()).then(|| DirectGroup {
+                route: route.clone(),
+                addresses,
+            })
+        })
+        .collect()
+}
+
+struct DirectHit {
+    route: String,
+    address: String,
+    path: String,
+    ms: u64,
+}
+
+const ROUTE_STAGGER: Duration = Duration::from_millis(200);
+const ROUTE_GRACE: Duration = Duration::from_millis(75);
+
+fn race_direct(
+    groups: Vec<DirectGroup>,
+    uuid: &str,
+    port: u16,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut workers: Option<&mut Vec<std::thread::JoinHandle<()>>>,
+    attempts: &mut Vec<Value>,
+) -> Result<Option<DirectHit>, String> {
+    use std::sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let mut paths = std::collections::HashMap::new();
+    let (tx, rx) = mpsc::channel();
+    let mut groups = groups.into_iter().enumerate().peekable();
+    let mut earliest_launch = Instant::now();
+    let mut running = 0;
+    let mut best: Option<(usize, DirectHit)> = None;
+    let mut choose_at: Option<Instant> = None;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("连接已取消".into());
+        }
+        let now = Instant::now();
+        if choose_at.is_some_and(|at| now >= at)
+            || running == 0 && (best.is_some() || groups.peek().is_none())
+        {
+            break;
+        }
+        if best.is_none() && (running == 0 || now >= earliest_launch) {
+            if let Some((rank, group)) = groups.next() {
+                for address in group.addresses {
+                    let tx = tx.clone();
+                    let uuid = uuid.to_owned();
+                    let route = group.route.clone();
+                    let stop = stop.0.clone();
+                    let path = paths
+                        .entry(address.clone())
+                        .or_insert_with(|| Arc::new(OnceLock::new()))
+                        .clone();
+                    let worker = std::thread::spawn(move || {
+                        let started = Instant::now();
+                        let path = if route.starts_with("tailscale") {
+                            *path.get_or_init(|| {
+                                let output = cli_cancelable(
+                                    &[
+                                        "ping",
+                                        "--c",
+                                        "1",
+                                        "--timeout",
+                                        "1s",
+                                        "--until-direct=false",
+                                        &address,
+                                    ],
+                                    &stop,
+                                )
+                                .unwrap_or_default();
+                                if output.contains(" via DERP(")
+                                    || output.contains(" via peer-relay")
+                                {
+                                    "relay"
+                                } else if output.contains("pong from ") && output.contains(" via ")
+                                {
+                                    "direct"
+                                } else {
+                                    "unknown"
+                                }
+                            })
+                        } else {
+                            "direct"
+                        };
+                        let applicable = !route.starts_with("tailscale")
+                            || (route == "tailscale_direct") == (path == "direct");
+                        let result =
+                            applicable.then(|| diagnostic_probe_at(&address, &uuid, port, stop));
+                        let ms = started.elapsed().as_millis() as u64;
+                        let _ = tx.send((
+                            rank,
+                            DirectHit {
+                                route,
+                                address,
+                                path: path.to_owned(),
+                                ms,
+                            },
+                            result,
+                        ));
+                    });
+                    if let Some(list) = workers.as_deref_mut() {
+                        list.push(worker);
+                    }
+                    running += 1;
+                }
+                earliest_launch = now + ROUTE_STAGGER;
+            }
+        }
+        let mut wait = Duration::from_millis(25);
+        if let Some(deadline) = choose_at {
+            wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+        }
+        if let Ok((rank, hit, result)) = rx.recv_timeout(wait) {
+            running -= 1;
+            if let Some(result) = result {
+                attempts.push(json!({"address":hit.address,"route":hit.route,"elapsedMs":hit.ms,"ok":result.is_ok(),"error":result.err()}));
+                if result.is_ok()
+                    && best
+                        .as_ref()
+                        .is_none_or(|(old_rank, old)| (rank, hit.ms) < (*old_rank, old.ms))
+                {
+                    best = Some((rank, hit));
+                    let grace = if rank == 0 {
+                        Duration::from_millis(50)
+                    } else {
+                        ROUTE_GRACE
+                    };
+                    let deadline = Instant::now() + grace;
+                    choose_at = Some(choose_at.unwrap_or(deadline).min(deadline));
+                }
+            }
+        }
+    }
+    Ok(best.map(|(_, hit)| hit))
+}
+
 pub fn report_text(value: &Value) -> String {
     if value.is_null() {
         return "尚未诊断".into();
@@ -272,10 +445,12 @@ impl Network {
         candidates.retain(|a| upstream_proxy.is_some()&&network::transport_id(a).is_some() || upstream_proxy.is_none()&&network::accepts(&profile.network_mode, a));
         if upstream_proxy.is_some()&&!candidates.iter().any(|a|network::transport_id(a).is_some()){return Err("远程代理需要此设备的 RHRemote 中继身份，请先在可达网络刷新设备".into());}
         let mut attempts = Vec::new();
-        let mut tailnet_paths = std::collections::HashMap::<String, String>::new();
         let mut tailnet_loaded = false;
         let proxy_routes=vec!["relay".to_string()];
-        for route in if upstream_proxy.is_some(){&proxy_routes}else{&profile.route_order} {
+        let routes = if upstream_proxy.is_some(){&proxy_routes}else{&profile.route_order};
+        let mut consumed = 0;
+        for (index, route) in routes.iter().enumerate() {
+            if index < consumed {continue;}
             if upstream_proxy.is_some()&&route!="relay"{continue;}
             if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("连接已取消".into());
@@ -348,92 +523,23 @@ impl Network {
                 }
                 continue;
             }
-            let mut group = Vec::new();
-            for address in candidates
-                .iter()
-                .filter(|a| network::transport_id(a).is_none())
-            {
-                if failed
-                    .iter()
-                    .any(|f| f.route == *route && f.address == *address)
-                {
-                    continue;
-                }
-                let kind = network::kind(address);
-                if kind == "tailscale"
-                    && matches!(route.as_str(), "tailscale_direct" | "tailscale_relay")
-                {
-                    let path = tailnet_paths.entry(address.clone()).or_insert_with(|| {
-                        let output = cli_cancelable(&[
-                            "ping",
-                            "--c",
-                            "1",
-                            "--timeout",
-                            "1s",
-                            "--until-direct=false",
-                            address,
-                        ],cancel)
-                        .unwrap_or_default();
-                        if output.contains(" via DERP(") || output.contains(" via peer-relay") {
-                            "relay"
-                        } else if output.contains("pong from ") && output.contains(" via ") {
-                            "direct"
-                        } else {
-                            "unknown"
-                        }
-                        .into()
-                    });
-                    if route == "tailscale_direct" && path == "direct"
-                        || route == "tailscale_relay" && path != "direct"
-                    {
-                        group.push(address.clone());
-                    }
-                } else if network::address_route(address) == route {
-                    group.push(address.clone());
-                }
+            // A tunnel creates a live endpoint. Never cross that priority barrier with a launch.
+            let mut end = index + 1;
+            while end < routes.len() {
+                let next = &routes[end];
+                if matches!(next.as_str(),"relay"|"punch_direct") && candidates.iter().any(|a|
+                    network::transport_id(a).is_some() && !failed.iter().any(|f| f.address==*a && f.route==*next)) {break;}
+                if next.starts_with("tailscale") && !tailnet_loaded && !candidates.iter().any(|a| network::kind(a)=="tailscale") {break;}
+                end += 1;
             }
-            if group.is_empty() {
-                continue;
-            }
-            let (tx, rx) = mpsc::channel();
-            for address in group {
-                let (tx, uuid) = (tx.clone(), device.uuid.clone());
-                let diagnostic_cancel=diagnostic.as_ref().map(|(cancel,_)|cancel.clone());
-                let worker=std::thread::spawn(move || {
-                    let at = Instant::now();
-                    let result = match diagnostic_cancel {Some(cancel)=>diagnostic_probe_at(&address,&uuid,47989,cancel),None=>probe(&address,&uuid)};
-                    let _ = tx.send((address, at.elapsed().as_millis() as u64, result));
-                });
-                if let Some((_,pending))=diagnostic.as_mut(){pending.push(worker);}
-            }
-            drop(tx);
-            let deadline = Instant::now() + Duration::from_millis(1250);
-            let mut best = None;
-            let mut grace = deadline;
-            while let Some(wait) = deadline.min(grace).checked_duration_since(Instant::now()) {
-                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err("连接已取消".into());
-                }
-                let (address, ms, result) =
-                    match rx.recv_timeout(wait.min(Duration::from_millis(50))) {
-                        Ok(result) => result,
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    };
-                attempts.push(json!({"address":address,"route":route,"elapsedMs":ms,"ok":result.is_ok(),"error":result.err()}));
-                if result.is_ok() && best.as_ref().is_none_or(|(_, old)| ms < *old) {
-                    best = Some((address, ms));
-                    grace = Instant::now() + Duration::from_millis(50);
-                }
-            }
-            if let Some((address, ms)) = best {
-                let policy = network::policy_for_route(profile,&address,Some(route));
-                let path = tailnet_paths
-                    .get(&address)
-                    .map(String::as_str)
-                    .unwrap_or("direct");
-                *self.last.lock().unwrap() = json!({"uuid":device.uuid,"selectedAddress":address,"route":route,"path":path,"preflightMs":ms,"policy":policy,"routeOrder":profile.route_order,"attempts":attempts,"elapsedMs":started.elapsed().as_millis() as u64,"mediaUdp":"not_tested"});
-                return Ok((address, policy));
+            consumed = end;
+            let groups = direct_groups(&routes[index..end], &candidates, failed);
+            let pending = diagnostic.as_mut().map(|(_, workers)| &mut **workers);
+            if let Some(hit) = race_direct(groups, &device.uuid, 47989, cancel, pending, &mut attempts)? {
+                let route = hit.route.as_str();
+                let policy = network::policy_for_route(profile,&hit.address,Some(route));
+                *self.last.lock().unwrap() = json!({"uuid":device.uuid,"selectedAddress":hit.address,"route":route,"path":hit.path,"preflightMs":hit.ms,"policy":policy,"routeOrder":profile.route_order,"attempts":attempts,"elapsedMs":started.elapsed().as_millis() as u64,"mediaUdp":"not_tested"});
+                return Ok((hit.address, policy));
             }
         }
         *self.last.lock().unwrap() = json!({"uuid":device.uuid,"attempts":attempts,"routeOrder":profile.route_order,"path":"unknown","elapsedMs":started.elapsed().as_millis() as u64,"mediaUdp":"not_tested"});
@@ -481,6 +587,43 @@ impl Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn staggered_probes_prefer_ready_priority_but_skip_a_stalled_route() {
+        use std::sync::atomic::AtomicBool;
+        for preferred_answers in [false, true] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let port = server.server_addr().to_ip().unwrap().port();
+            let groups = ["lan", "public_direct"].map(|route| DirectGroup {
+                route: route.into(), addresses: vec!["127.0.0.1".into()],
+            });
+            let responder = std::thread::spawn(move || {
+                let receive = || server.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+                let first = receive();
+                let next = receive();
+                let xml = || tiny_http::Response::from_string("<root><uniqueid>host</uniqueid></root>");
+                next.respond(xml()).unwrap();
+                if preferred_answers {first.respond(xml()).unwrap();}
+                else {std::thread::sleep(Duration::from_millis(250));drop(first);}
+            });
+            let mut workers = Vec::new();
+            let result = race_direct(groups.into(), "host", port, &AtomicBool::new(false),
+                Some(&mut workers), &mut Vec::new()).unwrap().unwrap();
+            assert_eq!(result.route, if preferred_answers {"lan"} else {"public_direct"});
+            responder.join().unwrap();
+            for worker in workers {worker.join().unwrap();}
+        }
+    }
+
+    #[test]
+    fn direct_wave_filters_disabled_tunnels_and_failed_identities() {
+        let routes = ["public_direct","lan","relay"].map(str::to_string);
+        let addresses = ["192.168.0.1","1.2.3.4","100.100.100.100"].map(str::to_string);
+        let failed = [crate::recovery::FailedRoute {route:"lan".into(),address:addresses[0].clone()}];
+        let groups=direct_groups(&routes,&addresses,&failed);
+        assert_eq!(groups.len(),1);
+        assert_eq!(groups[0].addresses,["1.2.3.4"]);
+    }
+
     #[test]
     fn diagnostic_body_cancellation_keeps_its_worker_owned_until_the_bounded_read_ends(){
         use std::io::{Read,Write};use std::net::TcpListener;use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
