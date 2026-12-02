@@ -9,7 +9,6 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
-    sync::{Arc, Mutex},
 };
 
 #[derive(Default, Serialize, Deserialize)]
@@ -58,11 +57,11 @@ fn apply_with_key(root: &Path, expected_id: &str, bytes: &[u8], key: &[u8]) -> R
     }
     persist_module(root, bytes, module, true, key)
 }
-#[derive(Serialize, Deserialize)]
-struct Installed {
-    package: String,
-    grants: Vec<String>,
-    digest: String,
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Installed {
+    pub package: String,
+    pub grants: Vec<String>,
+    pub digest: String,
 }
 fn load(root: &Path) -> Result<Registry> {
     let file = match File::open(root.join("modules-v1.json")) {
@@ -220,50 +219,15 @@ pub fn remove(root: &Path, id: &str) -> Result<Value> {
         Ok(json!({"removed":id}))
     })
 }
-pub(crate) fn evaluate(
-    root: &Path,
-    service: &str,
-    mut input: Budget,
-    community_limit: u32,
-) -> Result<Option<u32>> {
-    let state = load(root)?;
-    let Some(active) = state.active.get(service) else {
+/// Read one atomic snapshot, including changes made by another client process.
+pub(crate) fn selection(root: &Path, service: &str) -> Result<Option<(String, Installed)>> {
+    let mut state = load(root)?;
+    let Some(active) = state.active.remove(service) else {
         return Ok(None);
     };
     let entry = state
         .modules
-        .get(active)
+        .remove(&active)
         .ok_or_else(|| anyhow::anyhow!("启用的模块不可用"))?;
-    // Compile once per signed payload, including across simultaneous session starts.
-    static CACHE: OnceLock<Mutex<BTreeMap<String, (String, Arc<Verified>)>>> = OnceLock::new();
-    let module = {
-        let mut cache = CACHE
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|_| anyhow::anyhow!("模块缓存不可用"))?;
-        let key = crate::package::hex(
-            ring::digest::digest(&ring::digest::SHA256, entry.package.as_bytes()).as_ref(),
-        );
-        if let Some((_, v)) = cache.get(service).filter(|(old, _)| old == &key) {
-            v.clone()
-        } else {
-            let v = Arc::new(verify(entry.package.as_bytes())?);
-            cache.insert(service.to_owned(), (key, v.clone()));
-            v
-        }
-    };
-    ensure!(
-        active == &module.id && module.service == service && entry.digest == module.hash,
-        "模块与索引不匹配"
-    );
-    let grants: Vec<_> = entry
-        .grants
-        .iter()
-        .filter(|p| module.permissions.contains(p))
-        .cloned()
-        .collect();
-    if !module.official {
-        input.ceiling = input.ceiling.min(community_limit);
-    }
-    invoke(&module.module, service, input, &grants).map(Some)
+    Ok(Some((active, entry)))
 }

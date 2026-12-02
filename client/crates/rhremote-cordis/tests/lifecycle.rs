@@ -109,6 +109,29 @@ fn budget() -> Budget {
 }
 const BITRATE: &str = "rh_start_bitrate_v1";
 const PACKET: &str = "rh_packet_size_v1";
+
+#[test]
+fn switching_between_installed_providers_retires_the_previous_binding() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let k = key();
+    let add = |id, body| {
+        let p = sign(&k, id, SERVICE, 1, &[], &code(BITRATE, body));
+        let hash = inspect(&p).unwrap()["digest"].as_str().unwrap().to_owned();
+        install(root, &p, &hash, false).unwrap();
+        hash
+    };
+    // Both names were legal in v1, including the leading punctuation.
+    let a = add(".first", "i32.const 1");
+    let b = add("-second", "i32.const 2");
+    for (id, hash, rate) in [(".first", &a, 1), ("-second", &b, 2), (".first", &a, 1)] {
+        activate(root, id, hash, vec![]).unwrap();
+        assert_eq!(starting_rate(root, budget()), rate);
+    }
+    remove(root, ".first").unwrap();
+    assert_eq!(starting_rate(root, budget()), 6);
+}
+
 #[test]
 fn new_connections_pick_up_revisions_and_use_only_granted_inputs() {
     let tmp = tempdir().unwrap();

@@ -2,6 +2,7 @@
 //! Live streams retain their negotiated settings; this hook is consulted at admission.
 mod manager;
 mod package;
+mod runtime;
 pub use manager::manager_url;
 
 static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
@@ -28,10 +29,10 @@ pub const SERVICE: &str = "stream.start-bitrate.v1";
 pub const PACKET_SERVICE: &str = "stream.packet-size.v1";
 pub const SERVICES: [&str; 2] = [SERVICE, PACKET_SERVICE];
 pub fn packet_size(root: &Path, input: Budget, original: u32) -> u32 {
-    let packet = registry::evaluate(root, PACKET_SERVICE, input, input.ceiling)
+    let packet = runtime::evaluate(root, PACKET_SERVICE, input, input.ceiling)
         .ok()
         .flatten()
-        .unwrap_or_else(|| embedded(PACKET_SERVICE, input).unwrap_or(original));
+        .unwrap_or_else(|| runtime::embedded(PACKET_SERVICE, input).unwrap_or(original));
     if packet == 0 { original } else { packet }
 }
 pub fn session_packet_size(input: Budget, original: u32) -> u32 {
@@ -116,40 +117,14 @@ fn invoke(module: &Module, service: &str, input: Budget, grants: &[String]) -> R
     Ok(result as u32)
 }
 
-fn embedded(service: &str, input: Budget) -> Result<u32> {
-    static RATE: OnceLock<Module> = OnceLock::new();
-    static PACKET: OnceLock<Module> = OnceLock::new();
-    static GRANTS: OnceLock<Vec<String>> = OnceLock::new();
-    let (cell, code): (_, &[u8]) = match service {
-        SERVICE => (
-            &RATE,
-            include_bytes!(concat!(env!("OUT_DIR"), "/official.start-bitrate.wasm")),
-        ),
-        PACKET_SERVICE => (
-            &PACKET,
-            include_bytes!(concat!(env!("OUT_DIR"), "/official.packet-size.wasm")),
-        ),
-        _ => bail!("未知内置服务"),
-    };
-    if cell.get().is_none() {
-        let _ = cell.set(compile(code)?);
-    }
-    invoke(
-        cell.get().unwrap(),
-        service,
-        input,
-        GRANTS.get_or_init(|| vec!["video.geometry".into(), "network.route-class".into()]),
-    )
-}
-
 /// No disk writes on the connection path. Missing, rejected or failing modules
 /// fall back to the built-in host policy. Caller still enforces its manual cap.
 pub fn starting_rate(root: &Path, input: Budget) -> u32 {
     if input.ceiling == 0 {
         return 0;
     }
-    let builtin = embedded(SERVICE, input).unwrap_or_else(|_| legacy_rate(input));
-    registry::evaluate(root, SERVICE, input, builtin)
+    let builtin = runtime::embedded(SERVICE, input).unwrap_or_else(|_| legacy_rate(input));
+    runtime::evaluate(root, SERVICE, input, builtin)
         .ok()
         .flatten()
         .unwrap_or(builtin)
