@@ -239,6 +239,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .map(Ok).unwrap_or_else(platform_paths::default_data)?;
     platform_paths::prepare_data(&data)?;
+    rhremote_core::cordis::initialize(data.join("modules"));
     let token = if let Ok(value) = std::env::var("RHREMOTE_CONTROL_TOKEN") {
         value
     } else {

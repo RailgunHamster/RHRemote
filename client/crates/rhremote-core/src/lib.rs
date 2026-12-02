@@ -35,6 +35,7 @@ pub use session_ui::is_control_action as is_session_control_action;
 pub mod sync_model;
 pub mod network;
 pub mod bitrate;
+pub use rhremote_cordis as cordis;
 mod desktop_catalog;
 mod desktop_sessions;
 pub mod proxy;
@@ -769,6 +770,9 @@ impl Controller {
         response
     }
     fn dispatch_inner(&self, id: &str, mut args: Value, timing: Option<ActionTiming>) -> Result<Value, String> {
+        if id.starts_with("modules.") {
+            return self.platform.execute(id, &args);
+        }
         let mut s = self.state.lock().unwrap();
         interaction::ensure_profile_origin(&s,id,&args)?;
         if s.sync_busy

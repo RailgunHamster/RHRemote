@@ -73,6 +73,25 @@ public final class RhUpdates {
         provider="";if(available==null&&!ready){failedAction="";sourceFailures=new JSONArray();status("idle","尚未检查更新");}
     }
     private String[] sources(){return preferredSource().equals("github")?new String[]{GITHUB,CNB}:new String[]{CNB,GITHUB};}
+    void refreshModules() throws Exception {
+        JSONArray ids=RhModules.officialTargets(context);
+        for(int i=0;i<ids.length();i++) {
+            String id=ids.getString(i);
+            for(String base:sources()) {
+                HttpURLConnection c=null;
+                try {
+                    c=connections.open(base+"download/cordis-v1/"+id+".rhmod");
+                    if(c.getResponseCode()!=200 || !"https".equals(c.getURL().getProtocol())) continue;
+                    try(InputStream in=c.getInputStream()) {
+                        String envelope=new String(read(in,128*1024),java.nio.charset.StandardCharsets.UTF_8);
+                        RhModules.applyOfficial(context,id,envelope);
+                    }
+                    break;
+                } catch(Exception e) { android.util.Log.d("RHRemote","Module mirror unavailable: "+id); }
+                finally { if(c!=null)c.disconnect(); }
+            }
+        }
+    }
     private long currentCode()throws Exception{PackageInfo p=context.getPackageManager().getPackageInfo(context.getPackageName(),0);return Build.VERSION.SDK_INT>=28?p.getLongVersionCode():p.versionCode;}
     private String currentName(){try{return context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName;}catch(Exception e){return "";}}
     private boolean allowed(){return Build.VERSION.SDK_INT<26||context.getPackageManager().canRequestPackageInstalls();}

@@ -24,4 +24,5 @@ iroh-relay = { version = "=1.4.1", default-features = false, features = ["server
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+rhremote-cordis = { path = "../../../client/crates/rhremote-cordis" }
 

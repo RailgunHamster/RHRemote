@@ -708,6 +708,9 @@ impl NativePlatform {
         let statistics = crate::statistics::Statistics::new(&data);
         let updates=crate::updates::Updates::new();
         updates.load_source(&data);
+        if std::env::var_os("RHREMOTE_TEST_MODE").is_none() && !std::env::args_os().any(|s|s=="--desktop-session") {
+            updates.start_module_updates(data.join("modules"));
+        }
         let update_snapshot=updates.snapshot();
         let update_history=crate::update_history::History::new(update_snapshot.clone());
         let update_cancel=updates.cancellation();
@@ -1658,6 +1661,26 @@ impl Platform for NativePlatform {
         self.statistics.lock().unwrap().connection_requested(timing);
     }
     fn execute(&self, action: &str, args: &Value) -> Result<Value, String> {
+        if action.starts_with("modules.") {
+            let root = self.native_data.parent().ok_or("模块目录不可用")?.join("modules");
+            if action == "modules.open" {
+                let url = rhremote_core::cordis::manager_url(&root).map_err(|e|e.to_string())?;
+                #[cfg(windows)]
+                let mut open = {
+                    use std::os::windows::process::CommandExt;
+                    let mut cmd = std::process::Command::new("rundll32.exe");
+                    cmd.creation_flags(0x08000000).arg("url.dll,FileProtocolHandler");
+                    cmd
+                };
+                #[cfg(target_os="macos")]
+                let mut open = std::process::Command::new("open");
+                #[cfg(not(any(windows,target_os="macos")))]
+                let mut open = std::process::Command::new("xdg-open");
+                open.arg(url).spawn().map_err(|e|e.to_string())?;
+                return Ok(serde_json::json!({"opened":true}));
+            }
+            return rhremote_core::cordis::action(&root,action,args).map_err(|e|e.to_string());
+        }
         // Cancel and retire any idle list probe before acquiring session/device
         // locks. The lease remains held until a pending session owns the tunnel.
         let _foreground=(matches!(action,"device.connect") || action=="devices.restore"&&args["probe"]!=true).then(||self.probe_admission.foreground());

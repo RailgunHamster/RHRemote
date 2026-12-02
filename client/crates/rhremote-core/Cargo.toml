@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rhremote-cordis = { path = "../rhremote-cordis" }
 serde.workspace = true
 serde_json.workspace = true
 tiny_http = "0.12"

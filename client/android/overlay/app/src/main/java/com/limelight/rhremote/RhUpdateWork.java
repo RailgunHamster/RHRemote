@@ -26,7 +26,10 @@ final class RhUpdateWork {
     private String cancelledAction="";
     private long operation;
 
-    private RhUpdateWork(Context context){this.context=context;updates=new RhUpdates(context);history=new RhReleaseHistory(context,this::changed);}
+    private RhUpdateWork(Context context){
+        this.context=context;updates=new RhUpdates(context);history=new RhReleaseHistory(context,this::changed);
+        RhModules.scheduleOfficialChecks(context,updates);
+    }
     synchronized boolean busy(){return running||installReady||resumeInstall;}
     synchronized void setSource(String source){if(busy())throw new IllegalStateException("更新操作正在进行");updates.setSource(source);history.sourceChanged();}
     synchronized boolean awaitingInstall(){return !running&&(installReady||resumeInstall);}

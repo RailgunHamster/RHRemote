@@ -6,6 +6,65 @@ use jni::{
     sys::jstring,
 };
 use std::sync::{Mutex, OnceLock};
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_rhremote_RhModules_abiNative(_:JNIEnv,_:JClass)->i32 { 1 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_rhremote_RhModules_actionNative(
+    mut env: JNIEnv, _: JClass, path: JString, id: JString, args: JString
+) -> jstring {
+    let result = (|| -> anyhow::Result<serde_json::Value> {
+        let path:String=env.get_string(&path)?.into();
+        let root=std::path::Path::new(&path);
+        let id:String=env.get_string(&id)?.into();
+        let args:String=env.get_string(&args)?.into();
+        if id=="modules.open" {
+            return Ok(serde_json::json!({"url":rhremote_cordis::manager_url(root)?}));
+        }
+        let args=serde_json::from_str(&args)?;
+        rhremote_cordis::action(root,&id,&args)
+    })();
+    let response=match result {
+        Ok(data)=>serde_json::json!({"ok":true,"result":data}),
+        Err(e)=>serde_json::json!({"ok":false,"error":e.to_string()})
+    };
+    env.new_string(response.to_string()).map(JString::into_raw).unwrap_or(std::ptr::null_mut())
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_rhremote_RhModules_rateNative(
+    mut env:JNIEnv, _:JClass, path:JString, width:i32,height:i32,fps:i32,route:i32,ceiling:i32
+)->i32{
+    let Ok(path)=env.get_string(&path) else{return ceiling};
+    let path:String=path.into();
+    rhremote_cordis::starting_rate(std::path::Path::new(&path),rhremote_cordis::Budget{
+        width:width.max(0) as u32,height:height.max(0) as u32,fps:fps.max(0) as u32,route,ceiling:ceiling.max(0) as u32
+    }) as i32
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_rhremote_RhModules_packetNative(
+    mut env:JNIEnv, _:JClass, path:JString, width:i32,height:i32,fps:i32,route:i32,ceiling:i32
+)->i32{
+    let Ok(path)=env.get_string(&path) else{return ceiling};
+    let path:String=path.into();
+    let input=rhremote_cordis::Budget{width:width.max(0) as u32,height:height.max(0) as u32,fps:fps.max(0) as u32,
+        route,ceiling:ceiling.max(0) as u32};
+    rhremote_cordis::packet_size(std::path::Path::new(&path),input,input.ceiling) as i32
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_rhremote_RhModules_officialNative(
+    mut env:JNIEnv, _:JClass, path:JString, id:JString, package:JString
+)->jstring {
+    let result=(||->anyhow::Result<serde_json::Value>{
+        let path:String=env.get_string(&path)?.into();
+        let root=std::path::Path::new(&path);
+        let id:String=env.get_string(&id)?.into();
+        if id.is_empty(){return Ok(serde_json::json!(rhremote_cordis::official_targets(root)?));}
+        let package:String=env.get_string(&package)?.into();
+        rhremote_cordis::apply_official(root,&id,package.as_bytes())?;
+        Ok(serde_json::json!({"ok":true}))
+    })().unwrap_or_else(|e|serde_json::json!({"ok":false,"error":e.to_string()}));
+    env.new_string(result.to_string()).map(JString::into_raw).unwrap_or(std::ptr::null_mut())
+}
 static CLIENT: OnceLock<Mutex<Option<Client>>> = OnceLock::new();
 static ATTEMPTS: OnceLock<crate::cancellation::Attempts> = OnceLock::new();
 

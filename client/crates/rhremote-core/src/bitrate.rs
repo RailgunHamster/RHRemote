@@ -8,10 +8,15 @@ pub(crate) fn is_manual(value:&bool)->bool{!*value}
 pub fn initial_mbps(profile:&Profile,address:&str,route:Option<&str>)->u32{
     let kind=crate::network::kind(address);
     let remote=route.map_or(kind!="lan"||address=="127.77.0.2",|r|r!="lan");
-    let nominal=((u64::from(profile.width)*u64::from(profile.height)*u64::from(profile.fps)*25).div_ceil(1920*1080*30)).clamp(1,25)as u32;
+
     let cap=if matches!(route,Some("relay"|"tailscale_relay"))||address=="127.77.0.2"&&route.is_none(){3}else if remote{6}else{25};
-    let selected=if profile.bitrate_auto{nominal.min(cap)}else{profile.bitrate_mbps};
-    if remote&&profile.remote_bitrate_mbps>0{selected.min(profile.remote_bitrate_mbps)}else{selected}
+    let selected=if profile.bitrate_auto{cap}else{profile.bitrate_mbps};
+    let ceiling = if remote && profile.remote_bitrate_mbps > 0 { selected.min(profile.remote_bitrate_mbps) } else { selected };
+    if !profile.bitrate_auto { return ceiling; }
+    crate::cordis::session_rate(crate::cordis::Budget {
+        width: profile.width, height: profile.height, fps: profile.fps,
+        route: if cap == 3 { 3 } else if remote { 2 } else { 1 }, ceiling,
+    })
 }
 
 #[cfg(test)]

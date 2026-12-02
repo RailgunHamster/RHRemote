@@ -192,6 +192,17 @@ impl UpdateSource for Mirrors {
         Err(Error::Other("更新包下载失败".into()))
     }
 }
+async fn fetch_module(directory:&Path,id:&str,source:&str,client:&reqwest::Client)->Result<(),String>{
+    let base=if source=="github"{GITHUB}else{CNB};
+    let url=format!("{base}download/cordis-v1/{id}.rhmod");
+    let mut response=client.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(|e|e.to_string())?;
+    let mut bytes=Vec::new();
+    while let Some(chunk)=response.chunk().await.map_err(|e|e.to_string())?{
+        if bytes.len()+chunk.len()>rhremote_core::cordis::MAX_PACKAGE {return Err("模块包过大".into());}
+        bytes.extend_from_slice(&chunk);
+    }
+    rhremote_core::cordis::apply_official(directory,id,&bytes).map(|_|()).map_err(|e|e.to_string())
+}
 pub struct Updates {
     manager: Option<UpdateManager>,
     available: Option<UpdateInfo>,
@@ -211,6 +222,25 @@ impl Updates {
         value.refresh();
         if value.state()["pendingRestart"] == true { value.status("downloaded", "更新已下载，可安装更新"); }
         value
+    }
+    pub fn start_module_updates(&self, directory: PathBuf) {
+        let source=Mirrors{live:self.live.clone(),preferred:"cnb".into(),selected:Mutex::new(String::new()),
+            test_base:None,cancel:self.cancel.clone()};
+        let _=std::thread::Builder::new().name("rhremote-module-updates".into()).spawn(move ||{
+            let Ok(rt)=tokio::runtime::Builder::new_current_thread().enable_all().build() else{return};
+            loop {
+                if let (Ok(ids),Ok(client))=(rhremote_core::cordis::official_targets(&directory),source.client(12)){
+                    rt.block_on(async{
+                        for id in &ids{
+                            for provider in source.providers() {
+                                if fetch_module(&directory,id,provider,&client).await.is_ok(){break;}
+                            }
+                        }
+                    });
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        });
     }
     pub fn snapshot(&self) -> Snapshot { self.live.clone() }
     pub fn cancellation(&self)->Arc<crate::update_cancel::Control>{self.cancel.clone()}

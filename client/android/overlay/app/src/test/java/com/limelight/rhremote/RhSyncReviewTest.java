@@ -37,6 +37,13 @@ public class RhSyncReviewTest {
         right=new JSONObject(left.toString());right.getJSONArray("devices").getJSONObject(0).put("displayName","未设置");item=review(left,right,"devices.host.with.dots");assertNotEquals(item.getString("local"),item.getString("remote"));assertTrue(item.getString("remote").contains("“未设置”"));
         right.put("devices",new JSONArray());assertEquals("未设置",review(left,right,"devices.host.with.dots").getString("remote"));right.put("profiles",new JSONObject());assertEquals("未设置",review(left,right,"profiles.pc.with.dots.host.with.dots").getString("remote"));
     }
+    @Test public void preservesWindowsClipboardPreferenceWhenReadingSharedProfiles()throws Exception{
+        JSONObject legacy=RhProfile.load(context,"host").clientJson();
+        legacy.remove("clipboardSync");
+        assertTrue(RhProfile.fromClientJson("host",legacy).json().getBoolean("clipboardSync"));
+        legacy.put("clipboardSync",false);
+        assertFalse(RhProfile.fromClientJson("host",legacy).clientJson().getBoolean("clipboardSync"));
+    }
     @Test public void copyPreviewSeparatesTheSavedManualRateFromAutomaticMode()throws Exception{
         RhProfile profile=RhProfile.load(context,"host");profile.bitrateAuto=true;profile.bitrateMbps=41;
         for(String platform:new String[]{null,"windows","android"}){

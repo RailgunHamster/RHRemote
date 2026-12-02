@@ -1,4 +1,11 @@
 [
+  {"id":"modules.open","label":"打开模块管理","args":{}},
+  {"id":"modules.list","label":"查看模块","args":{}},
+  {"id":"modules.inspect","label":"检查模块包","args":{"package":"string"}},
+  {"id":"modules.install","label":"安装模块","args":{"package":"string","digest":"string"}},
+  {"id":"modules.activate","label":"启用模块","args":{"id":"string","digest":"string","grants":"array"}},
+  {"id":"modules.disable","label":"停用模块","args":{"service":"string"}},
+  {"id":"modules.remove","label":"移除模块","args":{"id":"string"}},
   {
     "id": "navigation.back",
     "label": "返回上一页",

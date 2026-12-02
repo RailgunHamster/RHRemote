@@ -1416,6 +1416,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         if root.settings-tab=="about": VerticalLayout{spacing:16px;
+                            ActionButton{text:"模块管理";action-id:"modules.open";}
                             SettingsCard {HorizontalLayout{spacing:16px;Image{source:@image-url("../../../shared/icons/rhremote.svg");width:48px;height:48px;}VerticalLayout{spacing:5px;Text{text:"RHRemote";font-size:22px;font-weight:600;color:Palette.ink;}Text{text:"Moonlight · "+root.app-version;color:Palette.muted;font-size:13px;}}Rectangle{horizontal-stretch:1;}}}
                             SettingsCard {Text{text:"开源组件";font-size:16px;font-weight:600;color:Palette.ink;}HorizontalLayout{Text{text:"客户端核心";width:100px;color:Palette.muted;font-size:13px;}Text{text:"Moonlight";color:Palette.ink;font-size:13px;}Rectangle{horizontal-stretch:1;}}HorizontalLayout{Text{text:"服务端";width:100px;color:Palette.muted;font-size:13px;}Text{text:"Sunshine";color:Palette.ink;font-size:13px;}Rectangle{horizontal-stretch:1;}}HorizontalLayout{Text{text:"许可证";width:100px;color:Palette.muted;font-size:13px;}Text{text:"GPL v3";color:Palette.ink;font-size:13px;}Rectangle{horizontal-stretch:1;}}}
                             SettingsCard {

@@ -1,5 +1,5 @@
 [workspace]
-members = ["client/crates/rhremote-core", "client/crates/rhremote-ui", "server/crates/rhremote-host", "transport/crates/rhremote-transport", "server/crates/rhremote-relay"]
+members = ["client/crates/rhremote-core", "client/crates/rhremote-cordis", "client/crates/rhremote-ui", "server/crates/rhremote-host", "transport/crates/rhremote-transport", "server/crates/rhremote-relay"]
 exclude = ["client/vendor/i-slint-backend-winit", "client/vendor/i-slint-core"]
 resolver = "3"
 

@@ -145,7 +145,11 @@ pub fn policy_for_route(profile: &Profile, address: &str,route:Option<&str>) -> 
         // Zero delegates route/VPN detection to the native client. A tailnet
         // destination is conservative even if its underlay is the local LAN.
         packet_size: if profile.packet_size_auto {
-            if remote { 1024 } else { 0 }
+            let original = if remote {1024} else {0};
+            let input=crate::cordis::Budget{width:profile.width,height:profile.height,fps:profile.fps,
+                route:if !remote{1}else if matches!(route,Some("relay"|"tailscale_relay")){3}else{2},
+                ceiling:if remote{1024}else{1392}};
+            crate::cordis::session_packet_size(input,original)
         } else {
             profile.packet_size
         },

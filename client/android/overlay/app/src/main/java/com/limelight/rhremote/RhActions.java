@@ -34,6 +34,7 @@ public final class RhActions {
     public static synchronized void initialize(Context context,Target target){
         appContext=context.getApplicationContext();
         RhStatistics.initialize(context);
+        RhModules.initialize(context);
         if(target!=null)home=new WeakReference<>(target);if(started)return;
         try {
             try(InputStream in=context.getAssets().open("rhremote-actions.json")){catalog=new JSONArray(new String(read(in,32768),StandardCharsets.UTF_8));}
@@ -121,6 +122,10 @@ public final class RhActions {
         return obj("ok",false,"action",id,"error","UI dispatcher timeout");
     }
     private static JSONObject execute(String id,JSONObject args){
+        if(id.startsWith("modules.")) {
+            try { return obj("ok",true,"action",id,"result",RhModules.perform(appContext,id,args)); }
+            catch(Exception e) { return obj("ok",false,"action",id,"error",e.getMessage()); }
+        }
         if(id.equals("stream.keyboard.catalog")){try{return obj("ok",true,"action",id,"result",RhKeyboard.catalog(appContext));}catch(Exception e){return obj("ok",false,"error","keyboard catalog unavailable");}}
         if(id.equals("stream.shortcuts.list")){try{return obj("ok",true,"action",id,"result",RhShortcuts.catalog(appContext));}catch(Exception e){return obj("ok",false,"error","shortcut catalog unavailable");}}
         try{boolean known=false;for(int i=0;i<catalog.length();i++)if(id.equals(catalog.getJSONObject(i).getString("id"))){known=true;break;}if(!known)throw new IllegalArgumentException("unknown action");
