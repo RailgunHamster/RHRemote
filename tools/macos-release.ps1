@@ -25,6 +25,11 @@ function Get-RHRemoteMacRelease([string]$Directory,[string]$Version) {
             if ($file.PSIsContainer -or $file.Length -lt 1) { throw "Missing macOS release asset: $name" }
             $names += $name
         }
+    } elseif (Test-Path -LiteralPath (Join-Path $Directory $portableName)) {
+        # Local-signature builds produce a portable app and an update package.
+        $portable = Get-Item -LiteralPath (Join-Path $Directory $portableName)
+        if ($portable.PSIsContainer -or $portable.Length -lt 1) { throw "Missing macOS release asset: $portableName" }
+        $names += $portableName
     }
     return [pscustomobject]@{feed=$feed;feedName=$feedName;fileNames=$names}
 }
