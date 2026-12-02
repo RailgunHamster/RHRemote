@@ -111,6 +111,46 @@ const BITRATE: &str = "rh_start_bitrate_v1";
 const PACKET: &str = "rh_packet_size_v1";
 
 #[test]
+fn simultaneous_stores_use_only_their_own_grants() {
+    let signed = sign(
+        &key(),
+        "shared.route",
+        SERVICE,
+        1,
+        &["network.route-class"],
+        &code(
+            BITRATE,
+            "local.get 3 i32.const 0 i32.eq if (result i32) i32.const 1 else i32.const 2 end",
+        ),
+    );
+    let digest = inspect(&signed).unwrap()["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dirs = [tempdir().unwrap(), tempdir().unwrap()];
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (index, dir) in dirs.iter().enumerate() {
+            let root = dir.path();
+            install(root, &signed, &digest, false).unwrap();
+            let grants = if index == 0 {
+                vec![]
+            } else {
+                vec!["network.route-class".into()]
+            };
+            activate(root, "shared.route", &digest, grants).unwrap();
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..32 {
+                    assert_eq!(starting_rate(root, budget()), index as u32 + 1);
+                }
+            });
+        }
+    });
+}
+
+#[test]
 fn switching_between_installed_providers_retires_the_previous_binding() {
     let dir = tempdir().unwrap();
     let root = dir.path();

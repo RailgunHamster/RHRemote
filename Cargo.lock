@@ -5609,8 +5609,8 @@ dependencies = [
 
 [[package]]
 name = "rh-cordis"
-version = "0.1.0"
-source = "git+https://github.com/RailgunHamster/rh-cordis.git?tag=v0.1.0#a574b9c2560917a7dfe55ea22da128978e9fcaa4"
+version = "0.1.1"
+source = "git+https://github.com/RailgunHamster/rh-cordis.git?tag=v0.1.1#46c747fc7c64960e043c0be09e1186cb2db5ab39"
 dependencies = [
  "semver",
  "serde",
@@ -5698,7 +5698,7 @@ dependencies = [
 
 [[package]]
 name = "rhremote-ui"
-version = "0.2.34"
+version = "0.2.35"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
