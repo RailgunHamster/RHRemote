@@ -271,7 +271,14 @@ public class RhUpdateInstallTest {
     }
     @Test public void backgroundCompletionWaitsForOneRealForegroundEntry()throws Exception{
         page();Requests.entered=new CountDownLatch(1);Requests.release=new CountDownLatch(1);home.perform("updates.install",RhActions.obj());assertTrue(Requests.entered.await(3,TimeUnit.SECONDS));home.paused();Requests.release.countDown();
-        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);while(!updates.state().optString("phase").equals("ready")){idle();assertTrue("Download did not prepare",System.nanoTime()<end);Thread.sleep(5);}idle();
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        // The worker prepares the APK before the main looper receives the install handoff.
+        while (!home.state().getJSONObject("updates").getBoolean("awaitingForeground")) {
+            idle();
+            assertTrue("Install handoff did not reach the foreground queue",System.nanoTime()<end);
+            Thread.sleep(5);
+        }
+        assertEquals("ready",updates.state().getString("phase"));
         assertTrue(home.state().getBoolean("updatesBusy"));assertTrue(home.state().getJSONObject("updates").getBoolean("awaitingForeground"));assertNull(next());
         home.resumed();awaitUpdate();assertInstaller(next());home.resumed();idle();assertEquals("installer",updates.state().getString("phase"));assertNull(next());
         home.paused();home.resumed();idle();assertEquals("downloaded",updates.state().getString("phase"));assertNull(next());assertEquals(1,Requests.downloads);
