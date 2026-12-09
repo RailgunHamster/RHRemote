@@ -1,0 +1,38 @@
+{
+  "name": "SudoVDA",
+  "hardwareId": "root\\sudomaker\\sudovda",
+  "interfaceGuid": "e5bcc234-1e0c-418a-a0d4-ef8b7501414d",
+  "classGuid": "4d36e968-e325-11ce-bfc1-08002be10318",
+  "driverVer": "07/14/2025,1.10.9.289",
+  "source": "ClassicOldSong/Apollo v0.4.6 (SudoMaker/SudoVDA)",
+  "sourceUrl": "https://github.com/ClassicOldSong/Apollo/releases/download/v0.4.6/Apollo-0.4.6.exe",
+  "sourceExeSha256": "42B2AEFAACB3474511517A56B96EE9F0517F30AC38B5DD2FDA9FD5B478F5021A",
+  "license": "MIT / CC0-1.0 (SudoMaker/SudoVDA & nefarius/nefcon MIT)",
+  "files": [
+    {
+      "name": "SudoVDA.inf",
+      "size": 3644,
+      "sha256": "AD69AC682756F0CF339B081FAC7E6E8159FDF2CA01CA69DF8945C7246C286925"
+    },
+    {
+      "name": "SudoVDA.dll",
+      "size": 83216,
+      "sha256": "47EE263CB5DE9382C6630A2D7F3DAFEC4A49419F953BEEC869CA5DD0C460FF63"
+    },
+    {
+      "name": "sudovda.cat",
+      "size": 2425,
+      "sha256": "2F9189DE5604BEC9D86F51640CC540639E394D9AD0F8E689129375E95F2D22F8"
+    },
+    {
+      "name": "sudovda.cer",
+      "size": 772,
+      "sha256": "6ACCDCD519F6179D967DB4EAA20ECF25A732BA30E87F4CFFEBC768B2C13C9007"
+    },
+    {
+      "name": "nefconc.exe",
+      "size": 840608,
+      "sha256": "9DBA1F1A9E2B21843C4A0CA6C6FFA9E747250DD6E42C8C14325CA069AD43EA8F"
+    }
+  ]
+}

@@ -33,6 +33,7 @@ public class RhDisplayPath {
     public uint ActiveWidth, ActiveHeight;
     public uint Rotation, Scaling, OutputTechnology, ScanLineOrdering;
     public bool TargetAvailable;
+    public uint TargetStatusFlags;
     public int AdvancedColorQuery; public bool? AdvancedColorSupported, AdvancedColorEnabled; public uint? BitsPerColorChannel;
 }
 
@@ -107,6 +108,7 @@ public static class RhDisplayConfig {
             d.RefreshNumerator = p.target.refreshRate.Num; d.RefreshDenominator = p.target.refreshRate.Den;
             d.Rotation = p.target.rotation; d.Scaling = p.target.scaling; d.OutputTechnology = p.target.outputTechnology;
             d.ScanLineOrdering = p.target.scanLineOrdering; d.TargetAvailable = p.target.targetAvailable != 0;
+            d.TargetStatusFlags = p.target.statusFlags;
 
             if (p.source.modeInfoIdx != NO_MODE && p.source.modeInfoIdx < nm && modes[p.source.modeInfoIdx].infoType == MODE_SOURCE) {
                 SOURCE_MODE s = modes[p.source.modeInfoIdx].mode.source;

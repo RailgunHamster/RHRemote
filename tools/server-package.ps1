@@ -34,7 +34,7 @@ function Test-RHRPackage([string]$Root,[switch]$AllowRuntimeFiles){
         if(-not(Test-Path -LiteralPath $path -PathType Leaf)-or(Get-Item -LiteralPath $path).Length-ne$file.size){throw ('Missing or changed package file: '+$file.path)}
         if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash-ne$file.sha256){throw ('Package hash mismatch: '+$file.path)}
     }
-    foreach($required in @('sunshine.exe','host/RHRemoteHost.exe','host/scripts/display.ps1','host/scripts/RhDisplayConfig.dll','assets/web/index.html')){if(-not$seen.ContainsKey($required)){throw ('Incomplete package: '+$required)}}
+    foreach($required in @('sunshine.exe','host/RHRemoteHost.exe','host/scripts/display.ps1','host/scripts/RhDisplayConfig.dll','drivers/sudovda/SudoVDA.inf','drivers/sudovda/SudoVDA.dll','drivers/sudovda/sudovda.cat','drivers/sudovda/sudovda.cer','drivers/sudovda/nefconc.exe','assets/web/index.html')){if(-not$seen.ContainsKey($required)){throw ('Incomplete package: '+$required)}}
     $base=[IO.Path]::GetFullPath($Root).TrimEnd('\','/')
     if(-not$AllowRuntimeFiles){
         foreach($file in (Get-ChildItem -LiteralPath $base -Recurse -File|Where-Object Name -ne 'server-package.json')){

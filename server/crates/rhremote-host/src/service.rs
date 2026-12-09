@@ -144,6 +144,7 @@ unsafe extern "system" fn entry(_: u32, _: *mut PWSTR) {
     }
     request_stop();
     let worker_ok = worker.is_none_or(|worker| worker.join().is_ok_and(|result| result.is_ok()));
+    crate::sudovda::shutdown();
     crate::supervisor::log(
         "service_stop",
         format!("success={}", result.is_ok() && worker_ok),

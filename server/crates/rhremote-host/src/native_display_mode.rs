@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, mem::size_of, path::Path, time::Instant};
 use windows::{Win32::Graphics::Gdi::*, core::PCWSTR};
 
-fn dimensions(request: &Value) -> Result<(u32, u32), String> {
+pub(super) fn dimensions(request: &Value) -> Result<(u32, u32), String> {
     let number = |key| request[key].as_u64().and_then(|v| u32::try_from(v).ok());
     let (Some(width), Some(height)) = (number("width"), number("height")) else {
         return Err("Invalid virtual display dimensions".into());
@@ -20,6 +20,10 @@ fn dimensions(request: &Value) -> Result<(u32, u32), String> {
     }
     Ok((width, height))
 }
+fn is_ghost(display: &Display) -> bool {
+    !display.available && !display.owned && display.id.trim().is_empty()
+}
+
 fn target(
     displays: &[Display],
     mode: &str,
@@ -35,8 +39,9 @@ fn target(
     if owned.is_empty() {
         return Ok(None);
     } // Creation stays with the existing helper.
+    let non_ghosts: Vec<_> = displays.iter().filter(|d| !is_ghost(d)).collect();
     if owned.len() != 1
-        || displays.iter().map(|d| &d.id).collect::<HashSet<_>>().len() != displays.len()
+        || non_ghosts.iter().map(|d| &d.id).collect::<HashSet<_>>().len() != non_ghosts.len()
     {
         return Err("Virtual monitor ownership is ambiguous".into());
     }
@@ -47,7 +52,7 @@ fn target(
     if !d.driver_virtual || !d.is_virtual {
         return Err("The owned monitor is not backed by a supported virtual display driver".into());
     }
-    if !d.available || d.rotation != 1 || d.primary && displays.len() > 1 {
+    if !d.available || d.rotation != 1 || d.primary && non_ghosts.len() > 1 {
         return Ok(None); // Preserve compatibility with the broader legacy path.
     }
     let right = i64::from(d.x) + i64::from(width);
@@ -55,7 +60,10 @@ fn target(
     if right > i64::from(i32::MAX) || bottom > i64::from(i32::MAX) {
         return Err("Requested virtual monitor bounds exceed Windows coordinates".into());
     }
-    for other in displays.iter().filter(|other| other.id != d.id) {
+    for other in displays
+        .iter()
+        .filter(|other| other.id != d.id && !is_ghost(other))
+    {
         if i64::from(d.x) < i64::from(other.x) + i64::from(other.width)
             && i64::from(other.x) < right
             && i64::from(d.y) < i64::from(other.y) + i64::from(other.height)
@@ -82,7 +90,7 @@ trait ModeControl {
     fn capture(&mut self) -> Result<Value, String>;
 }
 struct WindowsControl<'a> {
-    owned: &'a str,
+    owned: &'a super::OwnedSpec,
 }
 fn device(display: &Display) -> Result<Vec<u16>, String> {
     if display.gdi.is_empty() || display.gdi.contains('\0') {
@@ -186,7 +194,11 @@ impl ModeControl for WindowsControl<'_> {
     }
 }
 fn other_topology(displays: &[Display], id: &str) -> Vec<Display> {
-    displays.iter().filter(|d| d.id != id).cloned().collect()
+    displays
+        .iter()
+        .filter(|d| d.id != id && !is_ghost(d))
+        .cloned()
+        .collect()
 }
 fn verify(
     before: &[Display],
@@ -195,9 +207,7 @@ fn verify(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    if before.len() != after.len()
-        || topology(&other_topology(before, &old.id)) != topology(&other_topology(after, &old.id))
-    {
+    if topology(&other_topology(before, &old.id)) != topology(&other_topology(after, &old.id)) {
         return Err("Another monitor changed during virtual display preparation".into());
     }
     let matching: Vec<_> = after.iter().filter(|d| d.id == old.id).collect();
@@ -310,12 +320,81 @@ fn transaction<B: ModeControl>(
     }
 }
 
+/// Resize a newly created SudoVDA monitor to match the requested client resolution
+/// without moving or altering any active real monitor.
+pub(super) fn resize_new_sudovda(
+    display: &Display,
+    all: &[Display],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let name = device(display)?;
+    let mut mode = empty_mode();
+    if !unsafe { EnumDisplaySettingsW(PCWSTR(name.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) }
+        .as_bool()
+    {
+        return Err("Cannot read newly created SudoVDA display mode".into());
+    }
+    let others: Vec<_> = all
+        .iter()
+        .filter(|other| other.id != display.id && other.available && !other.id.trim().is_empty())
+        .collect();
+    let mut x = display.x;
+    let mut y = display.y;
+    let right = i64::from(x) + i64::from(width);
+    let bottom = i64::from(y) + i64::from(height);
+    let overlaps = others.iter().any(|other| {
+        i64::from(x) < i64::from(other.x) + i64::from(other.width)
+            && i64::from(other.x) < right
+            && i64::from(y) < i64::from(other.y) + i64::from(other.height)
+            && i64::from(other.y) < bottom
+    });
+    if overlaps {
+        let max_right = others
+            .iter()
+            .map(|o| i64::from(o.x) + i64::from(o.width))
+            .max()
+            .unwrap_or(0);
+        if max_right + i64::from(width) > i64::from(i32::MAX) {
+            return Err("Requested virtual monitor bounds exceed Windows coordinates".into());
+        }
+        x = max_right as i32;
+        y = 0;
+    }
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_POSITION;
+    mode.dmPelsWidth = width;
+    mode.dmPelsHeight = height;
+    mode.dmDisplayFrequency = 60;
+    mode.Anonymous1.Anonymous2.dmPosition.x = x;
+    mode.Anonymous1.Anonymous2.dmPosition.y = y;
+    let test = unsafe {
+        ChangeDisplaySettingsExW(PCWSTR(name.as_ptr()), Some(&mode), None, CDS_TEST, None)
+    };
+    if test != DISP_CHANGE_SUCCESSFUL {
+        return Err(format!(
+            "SudoVDA resolution validation failed for {width}x{height}: {}",
+            test.0
+        ));
+    }
+    let applied = unsafe {
+        ChangeDisplaySettingsExW(PCWSTR(name.as_ptr()), Some(&mode), None, CDS_TYPE(0), None)
+    };
+    if applied != DISP_CHANGE_SUCCESSFUL {
+        return Err(format!(
+            "SudoVDA resolution apply failed for {width}x{height}: {}",
+            applied.0
+        ));
+    }
+    Ok(())
+}
+
 /// None means no applicable mode change; every attempted transaction returns a
 /// terminal result, including failures, to prevent a second PowerShell mutation.
+#[allow(dead_code)]
 pub(super) fn prepare(
     request: &Value,
     before: &[Display],
-    owned: &str,
+    owned: &super::OwnedSpec,
     root: &Path,
     desktop: &str,
     started: Instant,
@@ -383,6 +462,7 @@ mod tests {
         omit_capture: bool,
         foreign_capture: bool,
         foreign_validate: bool,
+        drop_ghosts_on_apply: bool,
     }
     impl Fake {
         fn new() -> Self {
@@ -397,6 +477,7 @@ mod tests {
                 omit_capture: false,
                 foreign_capture: false,
                 foreign_validate: false,
+                drop_ghosts_on_apply: false,
             }
         }
     }
@@ -434,6 +515,9 @@ mod tests {
                 return Err("Injected apply failure before write".into());
             }
             *self.displays.iter_mut().find(|v| v.id == d.id).unwrap() = mode.clone();
+            if self.drop_ghosts_on_apply {
+                self.displays.retain(|v| !is_ghost(v));
+            }
             if self.fail_apply_after {
                 self.fail_apply_after = false;
                 return Err("Injected apply failure after write".into());
@@ -600,5 +684,30 @@ mod tests {
         let mut reversed = f.displays.clone();
         reversed.reverse();
         assert_eq!(topology(&f.displays), topology(&reversed));
+    }
+    #[test]
+    fn ghost_physical_monitors_do_not_block_or_falsely_abort_virtual_mode_change() {
+        let mut ghost1 = screen("", false, 0);
+        ghost1.available = false;
+        ghost1.primary = false;
+        ghost1.gdi = r"\\.\DISPLAY1".into();
+        let mut ghost2 = screen("   ", false, 3840);
+        ghost2.available = false;
+        ghost2.primary = false;
+        ghost2.gdi = r"\\.\DISPLAY2".into();
+        let owned = screen("owned-virtual", true, 0);
+
+        let mut f = Fake::new();
+        f.displays = vec![ghost1, ghost2, owned.clone()];
+        f.drop_ghosts_on_apply = true;
+
+        let selected = target(&f.displays, "auto", 1920, 1080).unwrap();
+        assert_eq!(selected.as_ref().map(|d| d.id.as_str()), Some("owned-virtual"));
+
+        let before = f.displays.clone();
+        let resized = transaction(&mut f, &before, selected.as_ref().unwrap(), 1920, 1080).unwrap();
+        assert_eq!(resized.selected.width, 1920);
+        assert_eq!(resized.selected.height, 1080);
+        assert_eq!(f.displays.len(), 1);
     }
 }

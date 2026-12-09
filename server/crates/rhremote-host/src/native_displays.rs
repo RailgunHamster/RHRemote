@@ -5,11 +5,24 @@
 mod mode_change;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, mem::size_of, path::Path, time::Instant};
+use std::{fs, mem::size_of, path::Path, time::{Duration, Instant}};
 use windows::{
     Win32::{Devices::Display::*, Foundation::*, System::Registry::*},
     core::{PCWSTR, w},
 };
+
+const DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_MASK: u32 = 0x0000_0004 | 0x0000_0008 | 0x0000_0010;
+
+fn target_usable(
+    target_available: bool,
+    monitor_device_path: &str,
+    target_status_flags: u32,
+    is_virtual: bool,
+) -> bool {
+    target_available
+        && !monitor_device_path.trim().is_empty()
+        && (is_virtual || (target_status_flags & DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_MASK) == 0)
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +37,8 @@ struct Display {
     owned: bool,
     #[serde(skip)]
     driver_virtual: bool,
+    #[serde(skip)]
+    target_id: u32,
     width: u32,
     height: u32,
     x: i32,
@@ -80,7 +95,43 @@ fn hardware_id(adapter: &str) -> String {
         .replace('\0', " ")
         .to_ascii_lowercase()
 }
-fn query(owned: &str) -> Result<Vec<Display>, String> {
+#[derive(Clone, Default)]
+struct OwnedSpec {
+    device_id_lower: String,
+    target: Option<(u32, i32, u32)>,
+}
+
+fn parse_sudovda_target(value: &Value) -> Option<(u32, i32, u32)> {
+    let obj = value.as_object()?;
+    let low = u32::try_from(obj.get("adapterLuidLow")?.as_u64()?).ok()?;
+    let high = i32::try_from(obj.get("adapterLuidHigh")?.as_i64()?).ok()?;
+    let tid = u32::try_from(obj.get("targetId")?.as_u64()?).ok()?;
+    Some((low, high, tid))
+}
+
+fn load_owned_spec(request: &Value, root: &Path) -> OwnedSpec {
+    let device_id_lower = fs::read(root.join("owned-monitor.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .filter(|v| v["driver"].as_str() == Some("sudovda"))
+        .and_then(|v| v["device_id"].as_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default()
+        .replace('#', "\\");
+    OwnedSpec {
+        device_id_lower,
+        target: parse_sudovda_target(&request["sudovdaTarget"]),
+    }
+}
+
+fn real_active_physicals(displays: &[Display]) -> Vec<Display> {
+    displays
+        .iter()
+        .filter(|d| !d.is_virtual && d.available && !d.id.trim().is_empty())
+        .cloned()
+        .collect()
+}
+
+fn query(owned: &OwnedSpec) -> Result<Vec<Display>, String> {
     unsafe {
         for _ in 0..3 {
             let (mut np, mut nm) = (0, 0);
@@ -148,21 +199,43 @@ fn query(owned: &str) -> Result<Vec<Display>, String> {
                 };
                 let mode = mode.Anonymous.sourceMode;
                 let id = string(&target.monitorDevicePath);
-                let is_owned =
-                    !owned.is_empty() && id.replace('#', "\\").to_ascii_lowercase().contains(owned);
+                let target_match = owned.target.is_some_and(|(low, high, tid)| {
+                    path.targetInfo.adapterId.LowPart == low
+                        && path.targetInfo.adapterId.HighPart == high
+                        && path.targetInfo.id == tid
+                });
+                let path_match = !owned.device_id_lower.is_empty()
+                    && id
+                        .replace('#', "\\")
+                        .to_ascii_lowercase()
+                        .contains(&owned.device_id_lower);
+                let is_owned = target_match || path_match;
                 let hardware = hardware_id(&string(&adapter.adapterDevicePath));
-                let driver_virtual = ["usbmmidd", "parsec", "iddsample", "virtualdisplay"]
-                    .iter()
-                    .any(|v| hardware.contains(v));
+                let driver_virtual = [
+                    "sudovda",
+                    "sudomaker",
+                    "parsec",
+                    "iddsample",
+                    "virtualdisplay",
+                ]
+                .iter()
+                .any(|v| hardware.contains(v));
                 let is_virtual = is_owned || driver_virtual;
+                let available = target_usable(
+                    path.targetInfo.targetAvailable.as_bool(),
+                    &id,
+                    path.targetInfo.statusFlags,
+                    is_virtual,
+                );
                 result.push(Display {
                     id,
                     name: string(&target.monitorFriendlyDeviceName),
                     gdi: string(&source.viewGdiDeviceName),
-                    available: path.targetInfo.targetAvailable.as_bool(),
+                    available,
                     is_virtual,
                     owned: is_owned,
                     driver_virtual,
+                    target_id: path.targetInfo.id,
                     width: mode.width,
                     height: mode.height,
                     x: mode.position.x,
@@ -275,31 +348,172 @@ fn initial_capture_index(root: &Path) -> Result<i32, String> {
         .unwrap_or("");
     Ok(if output.is_empty() { 1 } else { 0 })
 }
+fn verify_sudovda(
+    request: &Value,
+    root: &Path,
+    desktop: &str,
+    started: Instant,
+) -> Result<Option<Value>, String> {
+    let (width, height) = mode_change::dimensions(request)?;
+    let target = parse_sudovda_target(&request["sudovdaTarget"])
+        .ok_or("Missing SudoVDA target identity")?;
+    let created = request["created"].as_bool().unwrap_or(false);
+    let adapter_enabled = request["adapterEnabled"].as_bool().unwrap_or(false);
+    let before_physicals: Vec<Display> =
+        serde_json::from_value(request["beforePhysicals"].clone()).unwrap_or_default();
+    let owned_spec = OwnedSpec {
+        device_id_lower: String::new(),
+        target: Some(target),
+    };
+
+    let mut found_raw = Vec::new();
+    let mut ready_target = None;
+    for attempt in 0..30 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let raw = query(&owned_spec)?;
+        if let Some(d) = raw
+            .iter()
+            .find(|d| d.owned && d.available && !d.id.trim().is_empty())
+            .cloned()
+        {
+            found_raw = raw;
+            ready_target = Some(d);
+            break;
+        }
+    }
+    let Some(target_display) = ready_target else {
+        return Ok(Some(json!({
+            "ok": false,
+            "error": "SudoVDA virtual monitor did not appear in DisplayConfig"
+        })));
+    };
+    if target_display.width != width || target_display.height != height {
+        mode_change::resize_new_sudovda(&target_display, &found_raw, width, height)?;
+    }
+
+    let capture_started = Instant::now();
+    let mut final_displays = Vec::new();
+    let mut final_capture = Value::Null;
+    let mut selected = None;
+    for attempt in 0..5 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let capture = crate::displays::capture_order()?;
+        let mut displays = query(&owned_spec)?;
+        map_capture(&mut displays, &capture)?;
+        if let Some(sel) = displays
+            .iter()
+            .find(|d| d.owned && d.available && d.width == width && d.height == height)
+            .cloned()
+        {
+            final_displays = displays;
+            final_capture = capture;
+            selected = Some(sel);
+            break;
+        }
+    }
+    let capture_ms = capture_started.elapsed().as_secs_f64() * 1000.0;
+    let Some(selected) = selected else {
+        return Ok(Some(json!({
+            "ok": false,
+            "error": "The SudoVDA virtual monitor is not eligible for capture"
+        })));
+    };
+
+    for phys in &before_physicals {
+        let actual = final_displays.iter().find(|d| d.id == phys.id);
+        let Some(actual) = actual else {
+            return Ok(Some(json!({
+                "ok": false,
+                "error": "A physical monitor disappeared during SudoVDA setup"
+            })));
+        };
+        if actual.gdi != phys.gdi
+            || actual.width != phys.width
+            || actual.height != phys.height
+            || actual.x != phys.x
+            || actual.y != phys.y
+            || actual.rotation != phys.rotation
+            || actual.refresh_numerator != phys.refresh_numerator
+            || actual.refresh_denominator != phys.refresh_denominator
+        {
+            return Ok(Some(json!({
+                "ok": false,
+                "error": "A physical monitor changed during SudoVDA setup"
+            })));
+        }
+    }
+
+    let owned_payload = json!({
+        "driver": "sudovda",
+        "device_id": selected.id,
+        "target_id": selected.target_id,
+    });
+    fs::write(
+        root.join("owned-monitor.json"),
+        serde_json::to_vec(&owned_payload).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let initial_index = initial_capture_index(root)?;
+    Ok(Some(json!({
+        "ok": true,
+        "schema": "rhremote.displays/v1",
+        "displays": final_displays,
+        "selected": selected,
+        "created": created,
+        "adapterEnabled": adapter_enabled,
+        "driver": "sudovda",
+        "captureDiagnostics": final_capture["diagnostics"],
+        "inputDesktop": desktop,
+        "initialCaptureIndex": initial_index,
+        "timings": {
+            "path": "native-sudovda",
+            "captureMs": capture_ms,
+            "captureBreakdown": final_capture["timings"],
+            "nativeMs": started.elapsed().as_secs_f64() * 1000.0
+        }
+    })))
+}
+
 pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
     let mode = request["mode"].as_str().ok_or("Display mode missing")?;
-    if !["list", "auto", "physical", "virtual"].contains(&mode) {
+    if !["list", "auto", "physical", "virtual", "verify-sudovda"].contains(&mode) {
         return Err("Unknown display mode".into());
     }
     let started = Instant::now();
     let desktop = crate::console::sync_input_desktop()?;
-    let owned = fs::read(root.join("owned-monitor.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["device_id"].as_str().map(str::to_ascii_lowercase))
-        .unwrap_or_default();
-    let before = query(&owned)?;
-    let query_ms = started.elapsed().as_secs_f64() * 1000.0;
-    // A mode change invalidates capture objects. Enumerate eligible outputs only
-    // after it succeeds, rather than probing here and repeating in PowerShell.
-    if let Some(result) =
-        mode_change::prepare(request, &before, &owned, root, &desktop, started, query_ms)
-    {
-        return Ok(Some(result));
+    if mode == "verify-sudovda" {
+        return verify_sudovda(request, root, &desktop, started);
     }
+    let owned_spec = load_owned_spec(request, root);
+    let before = query(&owned_spec)?;
+    let query_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let req_width = request["width"].as_u64().unwrap_or(0) as u32;
+    let req_height = request["height"].as_u64().unwrap_or(0) as u32;
+
+    if mode == "virtual"
+        || (mode == "auto" && !before.iter().any(|d| d.available && !d.is_virtual))
+    {
+        let has_matching_owned = before.iter().any(|d| {
+            d.available && d.owned && d.width == req_width && d.height == req_height
+        });
+        if !has_matching_owned {
+            return Ok(Some(json!({
+                "ok": true,
+                "needsSudoVda": true,
+                "beforePhysicals": real_active_physicals(&before)
+            })));
+        }
+    }
+
     let capture_started = Instant::now();
     let capture = crate::displays::capture_order()?;
     let capture_ms = capture_started.elapsed().as_secs_f64() * 1000.0;
-    let mut displays = query(&owned)?;
+    let mut displays = query(&owned_spec)?;
     if topology(&before) != topology(&displays) {
         return Err("Display topology changed during capture enumeration".into());
     }
@@ -311,8 +525,8 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
             &displays,
             mode,
             request["displayId"].as_str().unwrap_or(""),
-            request["width"].as_u64().unwrap_or(0) as u32,
-            request["height"].as_u64().unwrap_or(0) as u32,
+            req_width,
+            req_height,
         )
     };
     if mode != "list" && selected.is_none() {
@@ -321,23 +535,12 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
                 json!({"ok":false,"error":"The selected monitor is unavailable. Refresh the monitor list."}),
             ));
         }
-        // A physically attached output may be ineligible for capture. Reuse the
-        // fresh raw inventory when auto then needs the owned virtual monitor.
-        let raw = query(&owned)?;
-        let mut virtual_request = request.clone();
-        virtual_request["mode"] = json!("virtual");
-        if let Some(result) = mode_change::prepare(
-            &virtual_request,
-            &raw,
-            &owned,
-            root,
-            &desktop,
-            started,
-            query_ms,
-        ) {
-            return Ok(Some(result));
-        }
-        return Ok(None);
+        let raw = query(&owned_spec)?;
+        return Ok(Some(json!({
+            "ok": true,
+            "needsSudoVda": true,
+            "beforePhysicals": real_active_physicals(&raw)
+        })));
     }
     let initial_index = initial_capture_index(root)?;
     Ok(Some(
@@ -390,5 +593,77 @@ mod tests {
         assert!(select(&d, "physical", "removed", 1920, 1080).is_none());
         assert!(select(&d, "virtual", "", 1920, 1080).is_none());
         assert_eq!(select(&d, "virtual", "", 2520, 1680).unwrap().id, "virtual");
+    }
+    #[test]
+    fn ghost_and_forced_availability_physical_monitors_are_ineligible_for_auto() {
+        assert!(!target_usable(true, "", 0x11, false));
+        assert!(!target_usable(true, r"\\?\DISPLAY#WES3200#...", 0x11, false));
+        assert!(target_usable(true, r"\\?\DISPLAY#WES3200#...", 0x01, false));
+        assert!(!target_usable(true, "", 0x01, true));
+        assert!(target_usable(
+            true,
+            r"\\?\DISPLAY#Default_Monitor#...",
+            0x01,
+            true
+        ));
+
+        let ghost_physical = Display {
+            id: String::new(),
+            gdi: r"\\.\DISPLAY2".into(),
+            capture_index: 1,
+            available: target_usable(true, "", 0x11, false),
+            is_virtual: false,
+            owned: false,
+            primary: true,
+            width: 3840,
+            height: 2160,
+            ..Default::default()
+        };
+        let owned_virtual = display("owned-virtual", 2, false, true, true);
+        let displays = vec![ghost_physical, owned_virtual];
+        assert_eq!(
+            select(&displays, "auto", "", 2520, 1680).unwrap().id,
+            "owned-virtual"
+        );
+        assert!(select(&displays, "auto", "", 1920, 1080).is_none());
+    }
+    #[test]
+    fn owned_spec_ignores_legacy_amyuni_records_and_matches_sudovda_target() {
+        let dir = std::env::temp_dir().join(format!("rhr-owned-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        fs::write(
+            dir.join("owned-monitor.json"),
+            r#"{"device_id":"DISPLAY\\Default_Monitor\\1&15ecd195&0&UID256"}"#,
+        )
+        .unwrap();
+        let req = json!({
+            "mode": "virtual",
+            "width": 2520,
+            "height": 1680,
+            "sudovdaTarget": {"adapterLuidLow": 42, "adapterLuidHigh": 0, "targetId": 777}
+        });
+        let spec = load_owned_spec(&req, &dir);
+        assert!(spec.device_id_lower.is_empty());
+        assert_eq!(spec.target, Some((42, 0, 777)));
+
+        fs::write(
+            dir.join("owned-monitor.json"),
+            r#"{"driver":"sudovda","device_id":"\\\\?\\DISPLAY#SUDOMAKER#1&2&3"}"#,
+        )
+        .unwrap();
+        let spec2 = load_owned_spec(&req, &dir);
+        assert_eq!(spec2.device_id_lower, r"\\?\display\sudomaker\1&2&3");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn real_active_physicals_excludes_virtual_and_ghost_displays() {
+        let mut phys = display("phys", 1, true, false, true);
+        phys.is_virtual = false;
+        let virt = display("virt", 2, false, true, true);
+        let mut ghost = display("", 0, false, false, false);
+        ghost.is_virtual = false;
+        let result = real_active_physicals(&[ghost, virt, phys]);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].id, "phys");
     }
 }

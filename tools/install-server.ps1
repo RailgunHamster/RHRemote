@@ -8,6 +8,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'server-package.ps1')
+. (Join-Path $PSScriptRoot 'install-sudovda.ps1') -LibraryOnly
 if(-not([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Run the RHRemote-Sunshine installer in administrator PowerShell'}
 $install=[IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\','/')
 if($install-eq[IO.Path]::GetPathRoot($install)-or$install-eq$env:ProgramFiles){throw 'A dedicated server installation directory is required'}
@@ -123,12 +124,7 @@ try{
         [IO.File]::WriteAllText((Join-Path $updateDirectory 'settings.json'),(@{schemaVersion=1;enabled=$true;preferredSource='cnb';checkIntervalMinutes=15}|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
     }
     [IO.File]::WriteAllText((Join-Path $data 'host-settings.json'),(@{sunshineConfig=$SunshineConfig}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-    if(-not(Test-Path -LiteralPath (Join-Path $data 'owned-monitor.json'))){
-        $legacyPaths=@((Join-Path $env:SystemDrive 'RHRemoteTools\tablet-display\owned-monitor.json'),(Join-Path ([IO.Path]::GetPathRoot($source)) 'RHRemoteTools\tablet-display\owned-monitor.json'))|Select-Object -Unique
-        $ids=@($legacyPaths|Where-Object {Test-Path -LiteralPath $_}|ForEach-Object {(Get-Content -LiteralPath $_ -Raw|ConvertFrom-Json).device_id}|Select-Object -Unique)
-        if($ids.Count-gt1-or($ids.Count-eq1-and$ids[0]-notmatch'^DISPLAY\\')){throw 'Legacy monitor ownership is ambiguous'}
-        if($ids.Count-eq1){[IO.File]::WriteAllText((Join-Path $data 'owned-monitor.json'),(@{device_id=$ids[0]}|ConvertTo-Json -Compress))}
-    }
+    $sudovdaStatus=Install-SudoVdaDriver -DriverDirectory (Join-Path $install 'drivers\sudovda')
     $binary='"'+(Join-Path $install 'host\RHRemoteHost.exe')+'" --sunshine-service --sunshine-exe "'+(Join-Path $install 'sunshine.exe')+'" --sunshine-config "'+$SunshineConfig+'"'
     Apply-Service @{name='SunshineService';displayName='RHRemote-Sunshine';path=$binary;startMode=if($oldSunshine){$oldSunshine.startMode}else{'Auto'}}
     if($oldHost){Set-Service -Name RHRemoteHost -StartupType Disabled}
@@ -159,7 +155,7 @@ try{
     if(-not$ready){throw ('The unified service did not become ready: '+($readiness|ConvertTo-Json -Compress))}
     if($beforeUuid-and$uuid-ne$beforeUuid){throw 'Sunshine pairing identity changed'}
     if($oldHost){& sc.exe delete RHRemoteHost|Out-Null;if($LASTEXITCODE-ne0){throw 'Unable to remove the legacy host service'}}
-    [pscustomobject]@{ok=$true;service='SunshineService';displayName='RHRemote-Sunshine';servicePid=$service.ProcessId;sunshinePid=$engine.ProcessId;hostEndpointOwner=$listener.OwningProcess;legacyHostRemoved=($null-eq(Get-Service RHRemoteHost -ErrorAction SilentlyContinue));uuidPreserved=($beforeUuid-eq$uuid);readyMs=$clock.ElapsedMilliseconds;backup=$backup;commit=$package.commit}|ConvertTo-Json -Depth 4
+    [pscustomobject]@{ok=$true;service='SunshineService';displayName='RHRemote-Sunshine';servicePid=$service.ProcessId;sunshinePid=$engine.ProcessId;hostEndpointOwner=$listener.OwningProcess;legacyHostRemoved=($null-eq(Get-Service RHRemoteHost -ErrorAction SilentlyContinue));uuidPreserved=($beforeUuid-eq$uuid);sudovda=$sudovdaStatus;readyMs=$clock.ElapsedMilliseconds;backup=$backup;commit=$package.commit}|ConvertTo-Json -Depth 4
 }catch{
     $failure=$_.Exception.Message
     [IO.File]::WriteAllText((Join-Path $backup 'deployment-error.json'),(@{error=$failure;location=$_.InvocationInfo.PositionMessage}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))

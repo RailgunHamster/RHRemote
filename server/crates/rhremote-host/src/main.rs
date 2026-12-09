@@ -15,6 +15,8 @@ mod runtime;
 #[cfg(windows)]
 mod service;
 #[cfg(windows)]
+mod sudovda;
+#[cfg(windows)]
 mod supervisor;
 #[cfg(target_os="linux")]
 mod supervisor_unix;
@@ -277,6 +279,8 @@ fn run_with_ready(on_ready: impl FnOnce()) -> Result<(), Box<dyn std::error::Err
             active.fetch_sub(1, Ordering::SeqCst);
         });
     }
+    #[cfg(windows)]
+    sudovda::shutdown();
     Ok(())
 }
 fn main() {

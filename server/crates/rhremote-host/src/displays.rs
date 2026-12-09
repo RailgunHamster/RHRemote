@@ -42,16 +42,7 @@ pub fn install_helpers() -> Result<PathBuf, Box<dyn std::error::Error>> {
 #[cfg(target_os="linux")]
 pub fn run(helper:&Path,request:Value)->Result<Value,String>{crate::displays_linux::run(helper,request)}
 #[cfg(not(target_os="linux"))]
-pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
-    let started = std::time::Instant::now();
-    if !helper.exists() {
-        return Err("主机显示组件未安装".into());
-    }
-    let root = PathBuf::from(std::env::var_os("ProgramData").ok_or("ProgramData unavailable")?)
-        .join("RHRemoteHost");
-    if !root.is_dir() {
-        return Err("主机显示组件尚未初始化".into());
-    }
+fn run_worker(root: &Path, request: &Value) -> Result<Value, String> {
     let id = format!(
         "{}-{}",
         std::process::id(),
@@ -64,32 +55,90 @@ pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
     let output = root.join(format!("response-{id}.json"));
     fs::write(
         &input,
-        serde_json::to_vec(&request).map_err(|e| e.to_string())?,
+        serde_json::to_vec(request).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let result = crate::console::worker(&input, &output);
     #[cfg(not(windows))]
     let result: Result<(), String> = Err("Windows host required".into());
-    let result = result.and_then(|_| {
+    let parsed = result.and_then(|_| {
         let bytes = fs::read(&output).map_err(|e| e.to_string())?;
         if bytes.len() > 131072 {
             return Err("Display response too large".into());
         }
-        let mut value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if value["ok"] == false {
-            Err(value["error"]
-                .as_str()
-                .unwrap_or("Display action failed")
-                .into())
-        } else {
-            value["timings"]["hostRequestMs"] = json!(started.elapsed().as_secs_f64() * 1000.0);
-            Ok(value)
-        }
+        serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())
     });
     let _ = fs::remove_file(input);
     let _ = fs::remove_file(output);
-    result
+    parsed
+}
+#[cfg(not(target_os="linux"))]
+pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    if !helper.exists() {
+        return Err("主机显示组件未安装".into());
+    }
+    let root = PathBuf::from(std::env::var_os("ProgramData").ok_or("ProgramData unavailable")?)
+        .join("RHRemoteHost");
+    if !root.is_dir() {
+        return Err("主机显示组件尚未初始化".into());
+    }
+    let mut initial_req = request;
+    #[cfg(windows)]
+    if let Some(target) = crate::sudovda::active_target() {
+        initial_req["sudovdaTarget"] = json!(target);
+    }
+    let mut value = run_worker(&root, &initial_req)?;
+    #[cfg(windows)]
+    if value["needsSudoVda"] == true {
+        let width = initial_req["width"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or("Invalid virtual display width")?;
+        let height = initial_req["height"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or("Invalid virtual display height")?;
+        let ensure = crate::sudovda::ensure_display(width, height, 60)?;
+        let verify_req = json!({
+            "mode": "verify-sudovda",
+            "width": width,
+            "height": height,
+            "sudovdaTarget": ensure.target,
+            "created": ensure.created,
+            "adapterEnabled": ensure.adapter_enabled,
+            "beforePhysicals": value["beforePhysicals"],
+        });
+        let verified = run_worker(&root, &verify_req);
+        value = match verified {
+            Ok(v) if v["ok"] != false => v,
+            Ok(v) => {
+                if ensure.created {
+                    crate::sudovda::remove_owned_display();
+                }
+                return Err(v["error"]
+                    .as_str()
+                    .unwrap_or("SudoVDA verification failed")
+                    .into());
+            }
+            Err(e) => {
+                if ensure.created {
+                    crate::sudovda::remove_owned_display();
+                }
+                return Err(e);
+            }
+        };
+    }
+    if value["ok"] == false {
+        Err(value["error"]
+            .as_str()
+            .unwrap_or("Display action failed")
+            .into())
+    } else {
+        value["timings"]["hostRequestMs"] = json!(started.elapsed().as_secs_f64() * 1000.0);
+        Ok(value)
+    }
 }
 #[cfg(windows)]
 pub fn worker(input: &Path, output: &Path) -> Result<(), String> {
