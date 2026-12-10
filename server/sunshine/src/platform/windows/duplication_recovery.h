@@ -4,9 +4,9 @@
  */
 #pragma once
 
-#include <windows.h>
-#include <dxgi1_5.h>
 #include <chrono>
+#include <dxgi1_5.h>
+#include <windows.h>
 
 namespace platf::dxgi::recovery {
   /** @brief Compare the monitor and the encoder-relevant source mode across a reopen. */
@@ -26,7 +26,11 @@ namespace platf::dxgi::recovery {
   }
 
   /** @brief Only a newly presented desktop can end recovery. */
-  enum class frame { wait, ready, rebuild };
+  enum class frame {
+    wait,
+    ready,
+    rebuild
+  };
 
   /** @brief Bound pointer-only and idle waits on the newly opened interface. */
   inline frame classify(bool presented, std::chrono::steady_clock::duration elapsed) {

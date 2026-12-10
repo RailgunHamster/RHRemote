@@ -4,7 +4,10 @@
  */
 // local includes
 #include "display.h"
+
+#include <thread>
 #include "misc.h"
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/rhremote_sws_input.h"
 
@@ -207,7 +210,58 @@ namespace platf::dxgi {
     }
   }
 
+  bool display_ddup_ram_t::start_raster() {
+    const auto now = std::chrono::steady_clock::now();
+    if (!config::video.capture.empty() || now < next_raster_attempt) return false;
+    next_raster_attempt = now + 1s;
+    RECT bounds {};
+    if (!dup.raster_bounds(bounds) || width != bounds.right - bounds.left || height != bounds.bottom - bounds.top ||
+        (display_rotation != DXGI_MODE_ROTATION_IDENTITY && display_rotation != DXGI_MODE_ROTATION_UNSPECIFIED)) return false;
+    output6_t out;
+    DXGI_OUTPUT_DESC1 desc {};
+    if (FAILED(output->QueryInterface(IID_IDXGIOutput6, (void **) &out)) || FAILED(out->GetDesc1(&desc)) ||
+        desc.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) return false;
+    auto capture = std::make_unique<gdi_snapshot_t>();
+    if (!capture->init(bounds)) return false;
+    dup.reset();
+    raster = std::move(capture);
+    capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    BOOST_LOG(info) << "Using SDR raster capture for the selected monitor after desktop duplication stalled";
+    return true;
+  }
+
+  capture_e display_ddup_ram_t::raster_snapshot(const pull_free_image_cb_t &pull, std::shared_ptr<platf::img_t> &image,
+                                                 std::chrono::milliseconds timeout, bool cursor_visible) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_sample) {
+      const auto wait = std::min<std::chrono::steady_clock::duration>(timeout, next_sample - now);
+      if (wait > 0ms) std::this_thread::sleep_for(wait);
+      if (std::chrono::steady_clock::now() < next_sample) return capture_e::timeout;
+    }
+    const auto sampled = std::chrono::steady_clock::now();
+    next_sample = sampled + std::chrono::microseconds(1000000 / std::max(1, client_frame_rate));
+    RECT bounds {};
+    const void *changed = nullptr;
+    if (!dup.raster_bounds(bounds)) return capture_e::reinit;
+    {
+      auto screen = GetDC(nullptr);
+      if (!screen) return capture_e::reinit;
+      auto release = util::fail_guard([&] { ReleaseDC(nullptr, screen); });
+      if (!raster->sample(screen, cursor_visible, changed)) return capture_e::reinit;
+    }
+    if (!dup.raster_bounds(bounds)) return capture_e::reinit;
+    if (!changed) return capture_e::timeout;
+    if (!pull(image)) return capture_e::interrupted;
+    img_info.RowPitch = width * 4;
+    if (complete_img(image.get(), false)) return capture_e::error;
+    std::memcpy(image->data, changed, static_cast<size_t>(img_info.RowPitch) * height);
+    image->frame_timestamp = sampled;
+    image->rh_capture_work = {};
+    return capture_e::ok;
+  }
+
   capture_e display_ddup_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
+    if (raster) return raster_snapshot(pull_free_image_cb, img_out, timeout, cursor_visible);
     auto work = rhremote::capture_work::start(rh_capture_work_enabled);
     HRESULT status;
     DXGI_OUTDUPL_FRAME_INFO frame_info;
@@ -220,6 +274,11 @@ namespace platf::dxgi {
     }
     resource_t res {res_p};
 
+    const bool missing_first = capture_status == capture_e::timeout && capture_format == DXGI_FORMAT_UNKNOWN &&
+                               std::chrono::steady_clock::now() - initialized_at >= 800ms;
+    if ((dup.prefer_raster || missing_first) && start_raster()) {
+      return raster_snapshot(pull_free_image_cb, img_out, timeout, cursor_visible);
+    }
     if (capture_status != capture_e::ok) {
       return capture_status;
     }
@@ -376,7 +435,10 @@ namespace platf::dxgi {
   }
 
   capture_e display_ddup_ram_t::release_snapshot() {
-    return dup.release_frame();
+    if (raster) return capture_e::ok;
+    const auto status = dup.release_frame();
+    if (status == capture_e::reinit && dup.prefer_raster && start_raster()) return capture_e::ok;
+    return status;
   }
 
   std::shared_ptr<platf::img_t> display_ram_t::alloc_img() {
@@ -445,6 +507,7 @@ namespace platf::dxgi {
       return -1;
     }
 
+    initialized_at = std::chrono::steady_clock::now();
     return 0;
   }
 

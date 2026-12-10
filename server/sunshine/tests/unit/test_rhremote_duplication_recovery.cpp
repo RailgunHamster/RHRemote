@@ -4,6 +4,8 @@
  */
 #ifdef _WIN32
   #include "src/platform/windows/duplication_recovery.h"
+  #include "src/platform/windows/gdi_snapshot.h"
+
   #include <cstdlib>
   #ifndef RHREMOTE_DUPLICATION_STANDALONE
     #include <gtest/gtest.h>
@@ -14,8 +16,11 @@ namespace {
 
   /** @brief Fail identically in standalone and GoogleTest runs. */
   void check(bool ok) {
-    if (!ok) std::abort();
+    if (!ok) {
+      std::abort();
+    }
   }
+
   /** @brief A mode change, different output, or failure to present must reach full capture initialization. */
   void verify_reopen() {
     DXGI_OUTPUT_DESC original {};
@@ -26,11 +31,21 @@ namespace {
     for (unsigned i = 0; i < 5; ++i) {
       auto other = original;
       switch (i) {
-        case 0: other.Monitor = nullptr; break;
-        case 1: other.DesktopCoordinates.left++; break;
-        case 2: other.AttachedToDesktop = FALSE; break;
-        case 3: other.DeviceName[0] = L'X'; break;
-        case 4: other.Rotation = DXGI_MODE_ROTATION_ROTATE90; break;
+        case 0:
+          other.Monitor = nullptr;
+          break;
+        case 1:
+          other.DesktopCoordinates.left++;
+          break;
+        case 2:
+          other.AttachedToDesktop = FALSE;
+          break;
+        case 3:
+          other.DeviceName[0] = L'X';
+          break;
+        case 4:
+          other.Rotation = DXGI_MODE_ROTATION_ROTATE90;
+          break;
       }
       check(!same_output(original, other));
     }
@@ -42,14 +57,30 @@ namespace {
     for (unsigned i = 0; i < 8; ++i) {
       auto other = mode;
       switch (i) {
-        case 0: other.ModeDesc.Width++; break;
-        case 1: other.ModeDesc.Height++; break;
-        case 2: other.ModeDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
-        case 3: other.Rotation = DXGI_MODE_ROTATION_ROTATE90; break;
-        case 4: other.ModeDesc.RefreshRate.Numerator++; break;
-        case 5: other.ModeDesc.RefreshRate.Denominator++; break;
-        case 6: other.ModeDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE; break;
-        case 7: other.ModeDesc.Scaling = DXGI_MODE_SCALING_STRETCHED; break;
+        case 0:
+          other.ModeDesc.Width++;
+          break;
+        case 1:
+          other.ModeDesc.Height++;
+          break;
+        case 2:
+          other.ModeDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+          break;
+        case 3:
+          other.Rotation = DXGI_MODE_ROTATION_ROTATE90;
+          break;
+        case 4:
+          other.ModeDesc.RefreshRate.Numerator++;
+          break;
+        case 5:
+          other.ModeDesc.RefreshRate.Denominator++;
+          break;
+        case 6:
+          other.ModeDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE;
+          break;
+        case 7:
+          other.ModeDesc.Scaling = DXGI_MODE_SCALING_STRETCHED;
+          break;
       }
       check(!same_mode(mode, other));
     }
@@ -58,10 +89,52 @@ namespace {
     check(classify(true, 0ms) == frame::ready);
     check(classify(true, 400ms) == frame::ready);
   }
+
+  /** @brief Sample a private in-memory DC with changing pixels and nonzero source coordinates. */
+  void verify_raster() {
+    platf::dxgi::gdi_snapshot_t invalid;
+    check(!invalid.init({0, 0, 0, 2}));
+    platf::dxgi::gdi_snapshot_t raster;
+    check(raster.init({1, 1, 3, 3}));
+    BITMAPINFO info {};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = 4;
+    info.bmiHeader.biHeight = -4;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    HDC input = CreateCompatibleDC(nullptr);
+    void *data = nullptr;
+    HBITMAP bitmap = CreateDIBSection(input, &info, DIB_RGB_COLORS, &data, nullptr, 0);
+    check(input && bitmap && data);
+    SelectObject(input, bitmap);
+    SetPixel(input, 1, 1, RGB(255, 0, 0));
+    SetPixel(input, 2, 2, RGB(0, 0, 255));
+    const void *image = nullptr;
+    check(raster.sample(input, false, image) && image);
+    auto bytes = static_cast<const BYTE *>(image);
+    check(bytes[2] == 255 && bytes[12] == 255);
+    check(raster.sample(input, false, image) && !image);
+    SetPixel(input, 0, 0, RGB(200, 200, 200));
+    check(raster.sample(input, false, image) && !image);
+    SetPixel(input, 1, 1, RGB(0, 255, 0));
+    check(raster.sample(input, false, image) && image);
+    check(static_cast<const BYTE *>(image)[1] == 255);
+    DeleteDC(input);
+    DeleteObject(bitmap);
+  }
 }  // namespace
   #ifdef RHREMOTE_DUPLICATION_STANDALONE
-int main() { verify_reopen(); }
+int main() {
+  verify_reopen();
+  verify_raster();
+}
   #else
-TEST(RhRemoteDuplicationRecovery, ReopenSameOutputAndWaitForPresentation) { verify_reopen(); }
+TEST(RhRemoteDuplicationRecovery, DetectOnlyChangesInsideTheSelectedRectangle) {
+  verify_raster();
+}
+
+TEST(RhRemoteDuplicationRecovery, ReopenSameOutputAndWaitForPresentation) {
+  verify_reopen();
+}
   #endif
 #endif

@@ -123,21 +123,28 @@ namespace platf::dxgi {
     return 0;
   }
 
+  bool duplication_t::raster_bounds(RECT &bounds) const {
+    if (!default_desktop || !owner->factory->IsCurrent() || !is_default_desktop(GetThreadDesktop(GetCurrentThreadId()))) return false;
+    auto input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!input) return false;
+    const bool normal = is_default_desktop(input);
+    CloseDesktop(input);
+    DXGI_OUTPUT_DESC output {};
+    if (!normal || FAILED(owner->output->GetDesc(&output)) || !recovery::same_output(original_output, output)) return false;
+    bounds = output.DesktopCoordinates;
+    return true;
+  }
+
   bool duplication_t::recover_access() {
+    const auto now = std::chrono::steady_clock::now();
+    prefer_raster = recovering_since.has_value() || (last_loss && now - *last_loss <= 5s);
+    last_loss = now;
     if (!default_desktop || recovering_since || owner->capture_format == DXGI_FORMAT_UNKNOWN ||
         !owner->factory->IsCurrent() || FAILED(owner->device->GetDeviceRemovedReason())) {
       return false;
     }
-    auto input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    const bool normal = is_default_desktop(input);
-    if (input) {
-      CloseDesktop(input);
-    }
-    DXGI_OUTPUT_DESC output {};
-    if (!normal || !is_default_desktop(GetThreadDesktop(GetCurrentThreadId())) ||
-        FAILED(owner->output->GetDesc(&output)) || !recovery::same_output(original_output, output)) {
-      return false;
-    }
+    RECT bounds {};
+    if (!raster_bounds(bounds)) return false;
 
     // Windows requires releasing the invalid interface before duplicating the same output again.
     DXGI_OUTDUPL_DESC after {};
@@ -173,7 +180,9 @@ namespace platf::dxgi {
                         << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms";
         recovering_since.reset();
       } else {
-        return next == recovery::frame::wait ? capture_e::timeout : capture_e::reinit;
+        if (next == recovery::frame::wait) return capture_e::timeout;
+        prefer_raster = true;
+        return capture_e::reinit;
       }
     }
 

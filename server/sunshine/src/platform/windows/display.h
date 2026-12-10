@@ -15,6 +15,7 @@
 #include <winrt/windows.graphics.capture.h>
 
 // local includes
+#include "gdi_snapshot.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
 #include "src/video.h"
@@ -627,11 +628,15 @@ namespace platf::dxgi {
      */
     capture_e release_frame(bool recover = true);
 
+    /** @brief Prove that an SDR raster sample still refers to the original normal desktop and output. */
+    bool raster_bounds(RECT &bounds) const;
+    bool prefer_raster {};  ///< Repeated loss or a reopened duplication that never presented.
     ~duplication_t();
 
   private:
     display_base_t *owner {};  ///< Enclosing display, owning the original output and D3D device.
     DXGI_OUTPUT_DESC original_output {};  ///< Desktop geometry and monitor identity at creation.
+    std::optional<std::chrono::steady_clock::time_point> last_loss;  ///< Distinguish transient and recurring interface loss.
     DXGI_OUTDUPL_DESC original_mode {};  ///< Capture mode of the original healthy interface.
     bool default_desktop {};  ///< Original duplication was created on the normal interactive desktop.
     std::optional<std::chrono::steady_clock::time_point> recovering_since;  ///< Reopen time until a real presentation arrives.
@@ -674,6 +679,14 @@ namespace platf::dxgi {
 
     duplication_t dup;  ///< Desktop Duplication session used to acquire frames.
     cursor_t cursor;  ///< Cursor.
+  private:
+    std::unique_ptr<gdi_snapshot_t> raster;  ///< Session-local fallback for a stalled SDR CPU capture.
+    std::chrono::steady_clock::time_point initialized_at {}, next_sample {}, next_raster_attempt {};  ///< Initial presentation, sample cadence and retry bounds.
+    /** @brief Switch only when the current monitor, dimensions and desktop permit SDR raster capture. */
+    bool start_raster();
+    /** @brief Deliver changed desktop pixels to the current encoder at the negotiated cadence. */
+    capture_e raster_snapshot(const pull_free_image_cb_t &pull, std::shared_ptr<platf::img_t> &image, std::chrono::milliseconds timeout, bool cursor_visible);
+
   };
 
   /**
