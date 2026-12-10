@@ -9,5 +9,6 @@ dist/
 target/
 *.so
 *.dll
+!server/drivers/sudovda/SudoVDA.dll
 design/previews/
 

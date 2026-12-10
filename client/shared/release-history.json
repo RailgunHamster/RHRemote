@@ -2,8 +2,13 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.2.36",
+      "publishedAt": "2026-12-10T04:36:22.0157996+00:00",
+      "notes": "发布时间：2026-12-10 12:36 UTC+08:00\n\n# RHRemote 0.2.36\n\n## Windows 服务端（0.2.30）\n\n- 将 Windows 虚拟显示器驱动由 Amyuni（usbmmidd）替换为原生集成的 SudoVDA（1.10.9.289），由 Rust 宿主进程直接通过 SetupAPI 与 DeviceIoControl 管理虚拟屏生命周期与看门狗心跳，无需物理显示器即可稳定建立与切换虚拟屏。\n- 新增幽灵物理显示器过滤（识别强置可用或缺少监视器路径的无效物理输出），避免物理显示器关闭或断开时阻塞自动虚拟屏切换与分辨率调整。\n- 安装脚本自动安装并校验 SudoVDA 驱动，彻底移除旧版 `amyuni-vdd.ps1` 脚本。\n\n## Windows、macOS 和 Android 客户端\n\n- 本次提供 Windows x64（0.2.36）与 Android arm64（0.2.36）更新包；macOS Apple Silicon 沿用 0.2.35（未变更）。Windows 服务端自动更新源升级至 0.2.30。\n"
+    },
+    {
       "version": "0.2.35",
-      "publishedAt": "2026-12-02T13:38:16.2965541+00:00",
+      "publishedAt": "2026-12-02T21:38:16.2965541+08:00",
       "notes": "发布时间：2026-12-02 21:38 UTC+08:00\n\n# RHRemote 0.2.35\n\n## Windows、macOS 和 Android\n\n- 客户端的模块运行时升级为 rh-cordis 0.1.1。切换起始码率或数据包大小策略时，已开始的策略调用可以完成，后续连接协商使用新选中的模块和权限。\n- 从 0.2.34 升级会沿用已安装的官方和第三方模块、已选策略及授权。现有串流继续使用连接时协商的参数。\n\n本次提供 Windows x64、macOS Apple Silicon 和 Android arm64 客户端。macOS 包沿用本地签名。Sunshine 更新源继续提供 0.2.29。\n"
     },
     {
