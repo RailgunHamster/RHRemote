@@ -693,6 +693,9 @@ mod tests {
         for registration in android_api.split("catalog.put(obj(\"id\",\"").skip(1) {
             ids.insert(registration.split('"').next().unwrap());
         }
+        for registration in android_api.split("ensureCatalogAction(\"").skip(1) {
+            ids.insert(registration.split('"').next().unwrap());
+        }
         for source in [
             include_str!(
                 "../../../android/overlay/app/src/main/java/com/limelight/rhremote/RhHome.java"
@@ -724,7 +727,7 @@ mod tests {
                 .iter()
                 .any(|prefix| value.starts_with(prefix))
                     && !value.ends_with('.')
-                    && !value.contains([' ', '\\'])
+                    && !value.contains([' ', '\\', ':'])
                 {
                     assert!(
                         ids.contains(value),

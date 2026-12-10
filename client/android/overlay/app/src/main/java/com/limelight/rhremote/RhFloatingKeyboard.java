@@ -20,7 +20,7 @@ final class RhFloatingKeyboard {
     }
     private final FrameLayout layer,table,simpleLayer;private final ViewGroup parent;
     private final ScrollView vertical;private final HorizontalScrollView horizontal;
-    private final Button toggle,imeToggle;
+    private final Button toggle,imeToggle,doubleClickButton;
     private final LinearLayout bankBar;private final Button simpleTab,fullModeButton;private final List<View> bankTargets=new ArrayList<>();
     private static final Set<String> SIMPLE=new HashSet<>(Arrays.asList("escape","tab","backspace","delete","enter","arrow-up","arrow-left","arrow-down","arrow-right","meta-left","ctrl-left","alt-left","shift-left"));
     private final Map<String,Button> keys=new LinkedHashMap<>();
@@ -33,7 +33,7 @@ final class RhFloatingKeyboard {
     private final Actions actions;
     private final RhDragFeedback dragFeedback;
     private String presentation="physical";
-    private boolean enabled,ready,obscured,ime,disposed,buttonVisible,receivedInsets,simple;
+    private boolean enabled,ready,obscured,ime,disposed,buttonVisible,doubleClickButtonVisible,receivedInsets,simple;
     private Insets lastInsets=Insets.NONE;
     private int safeLeft,safeRight,safeTop,safeBottom;
     private Button activeTouchTarget;private String activePosKey;
@@ -43,6 +43,7 @@ final class RhFloatingKeyboard {
         this.parent=parent;this.actions=actions;
         SharedPreferences prefs=context.getSharedPreferences("rhremote.global",0);
         buttonVisible=!prefs.getBoolean("hideKeyboardButton",false);
+        doubleClickButtonVisible=prefs.getBoolean("showDoubleClickButton",false);
         layer=new FrameLayout(context){
             // Draw in the existing control layer, above children, without another input/window layer.
             @Override protected void dispatchDraw(Canvas canvas){super.dispatchDraw(canvas);dragFeedback.draw(canvas);}
@@ -74,6 +75,7 @@ final class RhFloatingKeyboard {
         for(String[] bank:new String[][]{{"主键区","escape"},{"导航 / 数字","num-5"}}){Button b=button(context,bank[0],bank[0]);b.setTag("floating-keyboard-bank:"+bank[1]);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);p.setMargins(dp(2),0,dp(2),dp(4));bankBar.addView(b,p);bankTargets.add(b);b.setOnClickListener(view->{if(canUse(view)&&enabled&&!ime)actions.send("stream.keyboard.reveal",RhActions.obj("key",bank[1]));});}
         imeToggle=button(context,"手机键盘","打开手机键盘");imeToggle.setTag("floating-ime-toggle");imeToggle.setOnClickListener(view->{if(canUse(view)&&buttonVisible)actions.send("stream.keyboard.toggle",RhActions.obj());});layer.addView(imeToggle,new FrameLayout.LayoutParams(dp(72),dp(48)));draggableIds.put(imeToggle,"ime-toggle");
         toggle=button(context,"键盘","展开悬浮键盘");toggle.setTag("floating-keyboard-toggle");toggle.setOnClickListener(view->{if(canUse(view)&&buttonVisible)actions.send("stream.keyboard.floating.set",RhActions.obj("enabled",!enabled));});layer.addView(toggle,new FrameLayout.LayoutParams(dp(72),dp(48)));draggableIds.put(toggle,"keyboard-toggle");
+        doubleClickButton=button(context,"双击","在当前光标位置发送双击");doubleClickButton.setTag("floating-double-click");doubleClickButton.setOnClickListener(view->{if(canUse(view)&&doubleClickButtonVisible)actions.send("stream.mouse.double-click",RhActions.obj());});layer.addView(doubleClickButton,new FrameLayout.LayoutParams(dp(72),dp(40)));draggableIds.put(doubleClickButton,"double-click");
         loadPinnedShortcuts(prefs);
         loadPositions(prefs);
         rebuildPinnedButtons();
@@ -213,6 +215,7 @@ final class RhFloatingKeyboard {
             if(imeToggle.getVisibility()==View.VISIBLE)list.add(imeToggle);
             if(toggle.getVisibility()==View.VISIBLE)list.add(toggle);
         }
+        if(doubleClickButtonVisible&&!fullKeyboard&&doubleClickButton.getVisibility()==View.VISIBLE)list.add(doubleClickButton);
         list.sort((a,b)->{
             long oa=orderOf(draggableIds.get(a)),ob=orderOf(draggableIds.get(b));
             return Long.compare(oa,ob);
@@ -327,18 +330,19 @@ final class RhFloatingKeyboard {
         Button button=new ContrastButton(context);button.setText(label);button.setContentDescription(description);button.setAllCaps(false);button.setMaxLines(1);button.setHorizontallyScrolling(false);button.setGravity(Gravity.CENTER);button.setPadding(dp(2),0,dp(2),0);button.setMinWidth(0);button.setMinimumWidth(0);button.setMinHeight(0);button.setMinimumHeight(0);button.setStateListAnimator(null);button.setElevation(0);button.setFocusable(false);button.setFocusableInTouchMode(false);button.setAutoSizeTextTypeUniformWithConfiguration(8,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);button.setTypeface(button.getTypeface(),Typeface.BOLD);button.setTextColor(Color.WHITE);
         StateListDrawable background=new StateListDrawable();background.addState(new int[]{android.R.attr.state_selected},background("#b0294c87"));background.addState(new int[]{android.R.attr.state_pressed},background("#c0294c87"));background.addState(new int[]{},background("#5018202e"));button.setBackground(background);return button;
     }
-    boolean enabled(){return enabled;}boolean buttonVisible(){return buttonVisible;}String layoutName(){return simple?"simple":"full";}
+    boolean enabled(){return enabled;}boolean buttonVisible(){return buttonVisible;}boolean doubleClickButtonVisible(){return doubleClickButtonVisible;}String layoutName(){return simple?"simple":"full";}
     private void configureLayout(){for(Map.Entry<String,Button> entry:keys.entrySet()){Button key=entry.getValue();FrameLayout target=simple&&SIMPLE.contains(entry.getKey())?simpleLayer:table;if(key.getParent()!=target){((ViewGroup)key.getParent()).removeView(key);target.addView(key,new FrameLayout.LayoutParams(dp(40),dp(40)));}key.setVisibility(View.VISIBLE);key.setTranslationZ(simple?orderOf(entry.getKey()):0f);}}
     void setLayout(String name){if(!name.equals("full")&&!name.equals("simple"))throw new IllegalArgumentException("layout must be full or simple");cancelActiveTouch();simple=name.equals("simple");configureLayout();layer.getContext().getSharedPreferences("rhremote.global",0).edit().putString("keyboardLayout",name).apply();refresh();}
     void setEnabled(boolean value){if(enabled!=value)cancelActiveTouch();enabled=value;refresh();}
     void setButtonVisible(boolean value){if(buttonVisible!=value)cancelActiveTouch();buttonVisible=value;layer.getContext().getSharedPreferences("rhremote.global",0).edit().putBoolean("hideKeyboardButton",!value).apply();refresh();}
+    void setDoubleClickButtonVisible(boolean value){if(doubleClickButtonVisible!=value)cancelActiveTouch();doubleClickButtonVisible=value;layer.getContext().getSharedPreferences("rhremote.global",0).edit().putBoolean("showDoubleClickButton",value).apply();refresh();}
     void modifiers(Collection<String> selected){for(int i=0;i<catalog.length();i++){JSONObject key=catalog.optJSONObject(i);keys.get(key.optString("id")).setSelected(!key.optString("modifier").isEmpty()&&selected.contains(key.optString("modifier")));}}
     void update(boolean ready,boolean obscured){update(ready,obscured,false);}
     void update(boolean ready,boolean obscured,boolean ime){if(this.ready!=ready||this.obscured!=obscured||this.ime!=ime)cancelActiveTouch();this.ready=ready;this.obscured=obscured;this.ime=ime;refresh();}
     private void refresh(){
         if(disposed)return;
         boolean fullKeyboard=enabled&&!ime&&!simple;
-        layer.setVisibility(!obscured&&(enabled||buttonVisible)?View.VISIBLE:View.GONE);
+        layer.setVisibility(!obscured&&(enabled||buttonVisible||doubleClickButtonVisible)?View.VISIBLE:View.GONE);
         vertical.setVisibility(fullKeyboard?View.VISIBLE:View.GONE);
         simpleLayer.setVisibility(enabled&&!ime&&simple?View.VISIBLE:View.GONE);
         fullModeButton.setEnabled(ready);simpleTab.setEnabled(ready);
@@ -349,6 +353,9 @@ final class RhFloatingKeyboard {
         imeToggle.setVisibility(buttonVisible?View.VISIBLE:View.GONE);
         imeToggle.setText(ime?"收起键盘":"手机键盘");imeToggle.setContentDescription(ime?"关闭手机键盘":"打开手机键盘");
         imeToggle.setSelected(ime);imeToggle.setEnabled(ready);imeToggle.setAlpha(ready?1f:.4f);
+        boolean showDoubleClick=doubleClickButtonVisible&&!fullKeyboard;
+        doubleClickButton.setVisibility(showDoubleClick?View.VISIBLE:View.GONE);
+        doubleClickButton.setEnabled(ready);doubleClickButton.setAlpha(ready?1f:.4f);
         boolean showPinned=buttonVisible&&!fullKeyboard;
         for(Button b:pinnedButtons.values()){
             b.setVisibility(showPinned?View.VISIBLE:View.GONE);
@@ -390,6 +397,10 @@ final class RhFloatingKeyboard {
         int imeW=Math.min(width,dp(72));
         int imeDefX=Math.max(left,right-dp(72)-dp(6)-imeW);
         placeDraggable(imeToggle,"ime-toggle",imeDefX,toggleY,imeW,dp(48),true);
+        int dcW=Math.min(width,dp(72)),dcH=dp(40);
+        int dcDefX=Math.max(left,right-dp(72)-dp(6)-dcW);
+        int dcDefY=Math.max(safeTop,Math.min(toggleY+dp(48)+dp(6),bottom-dcH));
+        placeDraggable(doubleClickButton,"double-click",dcDefX,dcDefY,dcW,dcH,true);
         if(!fullKeyboard){
             int chipW=Math.min(width,dp(76)),chipH=dp(40),gap=dp(6);
             int colRight=right;
@@ -433,7 +444,7 @@ final class RhFloatingKeyboard {
     private Rect bounds(View view){Rect r=new Rect();view.getDrawingRect(r);layer.offsetDescendantRectToMyCoords(view,r);return r;}
     JSONObject state(){JSONArray positionsArr=new JSONArray();boolean visible=layer.getVisibility()==View.VISIBLE&&(simple?simpleLayer:vertical).getVisibility()==View.VISIBLE;
         for(Map.Entry<String,Button> entry:keys.entrySet()){Button key=entry.getValue();Rect r=bounds(key),clip=bounds(vertical);boolean showing=visible&&key.getVisibility()==View.VISIBLE&&(simple?SIMPLE.contains(entry.getKey()):Rect.intersects(r,clip));positionsArr.put(RhActions.obj("id",entry.getKey(),"visible",showing,"selected",key.isSelected(),"x",r.left,"y",r.top,"width",r.width(),"height",r.height()));}
-        Rect r=bounds(toggle),ir=bounds(imeToggle);return RhActions.obj("dragFeedback",dragFeedback.state(),"enabled",enabled,"layout",layoutName(),"visible",visible,"ready",ready,"buttonVisible",buttonVisible,"backgroundAlpha",80,"contrast","dual-outline","backgroundSampling",false,"presentation",presentation,"horizontalScrollable",table.getWidth()>horizontal.getWidth(),"scrollable",table.getHeight()>vertical.getHeight(),"toggle",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&toggle.getVisibility()==View.VISIBLE,"x",r.left,"y",r.top,"width",r.width(),"height",r.height()),"imeToggle",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&imeToggle.getVisibility()==View.VISIBLE,"x",ir.left,"y",ir.top,"width",ir.width(),"height",ir.height()),"pinnedShortcuts",new JSONArray(pinnedShortcuts),"buttonPositions",positionsJson(),"keys",positionsArr);
+        Rect r=bounds(toggle),ir=bounds(imeToggle),dr=bounds(doubleClickButton);return RhActions.obj("dragFeedback",dragFeedback.state(),"enabled",enabled,"layout",layoutName(),"visible",visible,"ready",ready,"buttonVisible",buttonVisible,"doubleClickButtonVisible",doubleClickButtonVisible,"backgroundAlpha",80,"contrast","dual-outline","backgroundSampling",false,"presentation",presentation,"horizontalScrollable",table.getWidth()>horizontal.getWidth(),"scrollable",table.getHeight()>vertical.getHeight(),"toggle",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&toggle.getVisibility()==View.VISIBLE,"x",r.left,"y",r.top,"width",r.width(),"height",r.height()),"imeToggle",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&imeToggle.getVisibility()==View.VISIBLE,"x",ir.left,"y",ir.top,"width",ir.width(),"height",ir.height()),"doubleClickButton",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&doubleClickButton.getVisibility()==View.VISIBLE,"x",dr.left,"y",dr.top,"width",dr.width(),"height",dr.height()),"pinnedShortcuts",new JSONArray(pinnedShortcuts),"buttonPositions",positionsJson(),"keys",positionsArr);
     }
     void dispose(){if(disposed)return;cancelActiveTouch();disposed=true;dragFeedback.setCallback(null);ViewCompat.setOnApplyWindowInsetsListener(layer,null);ViewCompat.setWindowInsetsAnimationCallback(layer,null);parent.removeOnLayoutChangeListener(layoutListener);parent.removeView(layer);}
 }

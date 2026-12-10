@@ -37,11 +37,14 @@ public class RhSessionMenuTest {
         create(dark,false);
     }
     void create(boolean dark,boolean withWarning){
+        create(dark,withWarning,new RhTouchController.TouchSink(){public void button(byte b,boolean down){throw new AssertionError("No remote input expected");}public void position(short x,short y,short w,short h){throw new AssertionError();}public void relative(short x,short y){throw new AssertionError();}public void scroll(short value){throw new AssertionError();}public void horizontalScroll(short value){throw new AssertionError();}});
+    }
+    void create(boolean dark,boolean withWarning,RhTouchController.TouchSink sink){
         Keyboard.rejectKey=0;
         Keyboard.packets.clear();
         game=Robolectric.buildActivity(KeyProbeGame.class).get();game.setIntent(new Intent().putExtra(Game.EXTRA_PC_NAME,"Fixture workstation").putExtra(Game.EXTRA_PC_UUID,"fixture"));
         RhShared.theme(game,dark);FrameLayout root=new FrameLayout(game);TextView stats=new TextView(game);stats.setId(R.id.performanceOverlay);root.addView(stats);View surface=new View(game);surface.setId(R.id.surfaceView);surface.setFocusableInTouchMode(true);root.addView(surface);if(withWarning){RhSessionWarning warning=new RhSessionWarning(game);warning.setId(R.id.notificationOverlay);warning.setVisibility(View.GONE);root.addView(warning,new FrameLayout.LayoutParams(-2,-2));}game.setContentView(root);assertTrue(surface.requestFocusFromTouch());
-        RhProfile profile=RhProfile.load(game,"fixture");RhTouchController touch=new RhTouchController(new RhTouchController.TouchSink(){public void button(byte b,boolean down){throw new AssertionError("No remote input expected");}public void position(short x,short y,short w,short h){throw new AssertionError();}public void relative(short x,short y){throw new AssertionError();}public void scroll(short value){throw new AssertionError();}public void horizontalScroll(short value){throw new AssertionError();}},surface,profile);
+        RhProfile profile=RhProfile.load(game,"fixture");RhTouchController touch=new RhTouchController(sink,surface,profile);
         controls=RhStreamControls.install(game,touch,new PreferenceConfiguration(),profile,null);assertNotNull(controls);controls.markConnected();controls.markFirstFrame();Shadows.shadowOf(Looper.getMainLooper()).idle();
         try{Field owner=Game.class.getDeclaredField("rhControls");owner.setAccessible(true);owner.set(game,controls);}catch(Exception failure){throw new AssertionError(failure);}
         layout();
@@ -235,7 +238,7 @@ public class RhSessionMenuTest {
         create(false);toggle();assertTrue(button("收起").requestFocusFromTouch());press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("统计：关").hasFocus());
         button("统计：关").setEnabled(false);assertTrue(button("收起").requestFocusFromTouch());press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("点击与滚动").hasFocus());press(KeyEvent.KEYCODE_TAB,0);assertTrue(button("收起").hasFocus());
         button("点击与滚动").setEnabled(false);press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("滚动模式").hasFocus());press(KeyEvent.KEYCODE_TAB,0);assertTrue(button("收起").hasFocus());
-        button("滚动模式").setEnabled(false);press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("显示键盘浮钮").hasFocus());button("显示键盘浮钮").setEnabled(false);assertTrue(button("收起").requestFocusFromTouch());press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("简化键盘").hasFocus());button("简化键盘").setEnabled(false);assertTrue(button("收起").requestFocusFromTouch());press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("Ctrl+Alt+Delete").hasFocus());assertFalse(game.findViewById(android.R.id.content).findViewWithTag("stream.zoom.reset").isShown());press(KeyEvent.KEYCODE_TAB,0);assertTrue(button("收起").hasFocus());
+        button("滚动模式").setEnabled(false);press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("显示双击浮钮").hasFocus());button("显示双击浮钮").setEnabled(false);assertTrue(button("收起").requestFocusFromTouch());press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("显示键盘浮钮").hasFocus());button("显示键盘浮钮").setEnabled(false);assertTrue(button("收起").requestFocusFromTouch());press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("简化键盘").hasFocus());button("简化键盘").setEnabled(false);assertTrue(button("收起").requestFocusFromTouch());press(KeyEvent.KEYCODE_TAB,KeyEvent.META_SHIFT_ON);assertTrue(button("Ctrl+Alt+Delete").hasFocus());assertFalse(game.findViewById(android.R.id.content).findViewWithTag("stream.zoom.reset").isShown());press(KeyEvent.KEYCODE_TAB,0);assertTrue(button("收起").hasFocus());
         button("悬浮键盘").setEnabled(false);press(KeyEvent.KEYCODE_TAB,0);assertTrue("Disabled header switch is skipped",button("断开").hasFocus());assertTrue(((KeyProbeGame)game).remoteKeys.isEmpty());
     }
     @Test public void escapeCollapsesControlsWithoutOpeningExitOrSendingARemoteEscape()throws Exception{
@@ -337,6 +340,45 @@ public class RhSessionMenuTest {
         create(false);assertTrue(RhActions.dispatch("stream.keyboard.layout.set",RhActions.obj("layout","simple")).getBoolean("ok"));assertEquals("simple",controls.state().getString("keyboardLayout"));
         assertTrue(RhActions.dispatch("stream.keyboard.press",RhActions.obj("key","meta-left","tap",true)).getBoolean("ok"));assertEquals(java.util.Arrays.asList("91:3","91:4"),Keyboard.packets);assertEquals(0,controls.state().getJSONArray("keyboardModifiers").length());
         assertFalse(RhActions.dispatch("stream.keyboard.layout.set",RhActions.obj("layout","invalid")).getBoolean("ok"));assertEquals("simple",controls.state().getString("keyboardLayout"));controls.dispose();controls=null;create(false);assertEquals("simple",controls.state().getString("keyboardLayout"));RhActions.dispatch("stream.keyboard.layout.set",RhActions.obj("layout","full"));
+    }
+
+    @Test public void doubleClickFloatingButtonSwitchAndActionWorkThroughSessionController()throws Exception{
+        java.util.List<String> buttons=new java.util.ArrayList<>();
+        java.util.List<String> positions=new java.util.ArrayList<>();
+        RhTouchController.TouchSink sink=new RhTouchController.TouchSink(){
+            public void button(byte b,boolean down){buttons.add(b+":"+down);}
+            public void position(short x,short y,short w,short h){positions.add(x+","+y);}
+            public void relative(short x,short y){throw new AssertionError();}
+            public void scroll(short value){throw new AssertionError();}
+            public void horizontalScroll(short value){throw new AssertionError();}
+        };
+        create(false,false,sink);toggle();
+        android.widget.Switch choice=game.findViewById(android.R.id.content).findViewWithTag("stream.double-click.button.set");
+        assertNotNull(choice);assertFalse(choice.isChecked());assertFalse(controls.state().getBoolean("doubleClickButtonVisible"));
+        choice.requestRectangleOnScreen(new android.graphics.Rect(0,0,choice.getWidth(),choice.getHeight()),true);layout();
+        choice.performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(choice.isChecked());assertTrue(controls.state().getBoolean("doubleClickButtonVisible"));
+        controls.dispose();controls=null;
+        create(false,false,sink);
+        assertTrue(controls.state().getBoolean("doubleClickButtonVisible"));
+
+        assertTrue(RhActions.dispatch("stream.mouse.double-click",RhActions.obj()).getBoolean("ok"));
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(120));
+        assertTrue(positions.isEmpty());
+        assertEquals(java.util.Arrays.asList("1:true","1:false","1:true","1:false"),buttons);
+        assertEquals("stream.mouse.double-click",controls.state().getJSONObject("controlAction").getString("action"));
+        assertEquals("已发送双击",controls.state().getJSONObject("controlAction").getString("message"));
+
+        Field busy=RhStreamControls.class.getDeclaredField("displayBusy");busy.setAccessible(true);busy.setBoolean(controls,true);
+        assertFalse(RhActions.dispatch("stream.double-click.button.set",RhActions.obj("enabled",false)).getBoolean("ok"));
+        assertFalse(RhActions.dispatch("stream.mouse.double-click",RhActions.obj()).getBoolean("ok"));
+        busy.setBoolean(controls,false);
+        Field connected=RhStreamControls.class.getDeclaredField("connected");connected.setAccessible(true);connected.setBoolean(controls,false);
+        assertFalse(RhActions.dispatch("stream.double-click.button.set",RhActions.obj("enabled",false)).getBoolean("ok"));
+        assertFalse(RhActions.dispatch("stream.mouse.double-click",RhActions.obj()).getBoolean("ok"));
+        connected.setBoolean(controls,true);
+        assertTrue(RhActions.dispatch("stream.double-click.button.set",RhActions.obj("enabled",false)).getBoolean("ok"));
+        assertFalse(controls.state().getBoolean("doubleClickButtonVisible"));
     }
 
 }

@@ -16,7 +16,7 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class) @Config(sdk=35,qualifiers="mdpi")
 public final class RhFloatingKeyboardTest {
     Activity activity;FrameLayout root;RhFloatingKeyboard keyboard;final List<JSONObject> actions=new ArrayList<>();int width,height;
-    void setup(int w,int h){RuntimeEnvironment.setQualifiers("w"+w+"dp-h"+h+"dp-mdpi");width=w;height=h;activity=Robolectric.buildActivity(Activity.class).setup().get();activity.setTheme(R.style.RhTheme);activity.getSharedPreferences("rhremote.global",0).edit().remove("hideKeyboardButton").remove("keyboardLayout").remove("pinnedShortcuts").remove("overlayButtonPositions").commit();root=new FrameLayout(activity);activity.setContentView(root);create();}
+    void setup(int w,int h){RuntimeEnvironment.setQualifiers("w"+w+"dp-h"+h+"dp-mdpi");width=w;height=h;activity=Robolectric.buildActivity(Activity.class).setup().get();activity.setTheme(R.style.RhTheme);activity.getSharedPreferences("rhremote.global",0).edit().remove("hideKeyboardButton").remove("showDoubleClickButton").remove("keyboardLayout").remove("pinnedShortcuts").remove("overlayButtonPositions").commit();root=new FrameLayout(activity);activity.setContentView(root);create();}
     void create(){keyboard=new RhFloatingKeyboard(activity,root,(id,args)->actions.add(RhActions.obj("action",id,"args",args)));keyboard.setEnabled(true);keyboard.update(true,false);layout();}
     void layout(){org.robolectric.shadows.ShadowDisplayManager.changeDisplay(0,"w"+width+"dp-h"+height+"dp-mdpi");activity.getWindow().setLayout(width,height);for(int pass=0;pass<4;pass++){root.forceLayout();root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));root.layout(0,0,width,height);}}
     Button key(String id){Button key=root.findViewWithTag("floating-key:"+id);assertNotNull(id,key);return key;}
@@ -201,5 +201,57 @@ public final class RhFloatingKeyboardTest {
     public void completeKeyboardRendersWithTranslucentSurfacesInBothOrientations()throws Exception{
         java.io.File directory=new java.io.File("build/reports/rhremote-full-keyboard");assertTrue(directory.isDirectory()||directory.mkdirs());
         for(int[] size:new int[][]{{1080,720},{672,1050},{360,800}}){setup(size[0],size[1]);Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);root.draw(new Canvas(bitmap));assertEquals(0,Color.alpha(bitmap.getPixel(width/2,20)));Rect tab=bounds(key("tab"));int alpha=Color.alpha(bitmap.getPixel(tab.left+8,tab.top+8));assertTrue("Key must be translucent: "+alpha,alpha>64&&alpha<255);try(java.io.FileOutputStream out=new java.io.FileOutputStream(new java.io.File(directory,"keyboard-"+width+"x"+height+".png"))){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}bitmap.recycle();keyboard.dispose();}
+    }
+    @Test public void floatingDoubleClickButtonTogglesPersistsDragsAndDispatchesWithoutOverlapping()throws Exception{
+        for(int[] size:new int[][]{{840,560},{360,800}}){
+            setup(size[0],size[1]);keyboard.setEnabled(false);layout();
+            View layer=root.findViewWithTag("floating-keyboard");
+            View dcBtn=root.findViewWithTag("floating-double-click");
+            assertNotNull(dcBtn);
+            assertFalse(keyboard.doubleClickButtonVisible());
+            assertEquals(View.GONE,dcBtn.getVisibility());
+
+            keyboard.setDoubleClickButtonVisible(true);layout();
+            assertTrue(keyboard.doubleClickButtonVisible());
+            assertEquals(View.VISIBLE,dcBtn.getVisibility());
+
+            assertTrue(keyboard.setShortcutPinned("ctrl-c",true));layout();
+            Rect dcBounds=bounds(dcBtn);
+            Rect toggleBounds=bounds(root.findViewWithTag("floating-keyboard-toggle"));
+            Rect imeBounds=bounds(root.findViewWithTag("floating-ime-toggle"));
+            Rect pinBounds=bounds(root.findViewWithTag("floating-shortcut:ctrl-c"));
+            assertFalse("Double-click overlaps keyboard toggle",Rect.intersects(dcBounds,toggleBounds));
+            assertFalse("Double-click overlaps IME toggle",Rect.intersects(dcBounds,imeBounds));
+            assertFalse("Double-click overlaps pinned shortcut",Rect.intersects(dcBounds,pinBounds));
+            assertTrue(dcBounds.left>=0&&dcBounds.top>=0&&dcBounds.right<=width&&dcBounds.bottom<=height);
+
+            keyboard.setButtonVisible(false);layout();
+            assertEquals(View.VISIBLE,layer.getVisibility());
+            assertEquals(View.VISIBLE,dcBtn.getVisibility());
+
+            actions.clear();
+            tapLayer(layer,dcBounds.centerX(),dcBounds.centerY());
+            assertEquals(1,actions.size());
+            assertEquals("stream.mouse.double-click",actions.get(0).getString("action"));
+
+            keyboard.setLayout("full");keyboard.setEnabled(true);layout();
+            assertEquals(View.GONE,dcBtn.getVisibility());
+            keyboard.setEnabled(false);layout();
+            assertEquals(View.VISIBLE,dcBtn.getVisibility());
+
+            actions.clear();
+            dragView(layer,dcBounds.centerX(),dcBounds.centerY(),120,240);
+            assertTrue("Dragging double-click button must not fire click",actions.isEmpty());
+            Rect moved=bounds(dcBtn);
+            assertNotEquals(dcBounds,moved);
+
+            keyboard.dispose();create();keyboard.setEnabled(false);layout();
+            assertTrue(keyboard.doubleClickButtonVisible());
+            assertEquals(moved,bounds(root.findViewWithTag("floating-double-click")));
+
+            keyboard.resetPositions();layout();
+            assertEquals(dcBounds,bounds(root.findViewWithTag("floating-double-click")));
+            keyboard.dispose();
+        }
     }
 }

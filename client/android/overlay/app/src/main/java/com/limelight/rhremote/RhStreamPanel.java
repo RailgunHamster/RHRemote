@@ -42,9 +42,9 @@ public final class RhStreamPanel {
     private Switch localCursorSwitch;
     private boolean bindingLocalCursor;
     private Button mode, pan, audio, refresh;
-    private Switch scrollModeSwitch,floatingKeyboardSwitch,clickScrollModeSwitch,keyboardButtonSwitch,keyboardLayoutSwitch;
+    private Switch scrollModeSwitch,floatingKeyboardSwitch,clickScrollModeSwitch,keyboardButtonSwitch,doubleClickButtonSwitch,keyboardLayoutSwitch;
     private boolean bindingKeyboardLayout;
-    private boolean bindingKeyboardButton;
+    private boolean bindingKeyboardButton,bindingDoubleClickButton;
     private boolean windowCapture;
     private boolean bindingScrollMode,bindingFloatingKeyboard;
     private GridLayout inputGrid, screenGrid, viewGrid;
@@ -153,6 +153,8 @@ public final class RhStreamPanel {
         keyboardLayoutSwitch.setOnCheckedChangeListener((view,checked)->{if(!bindingKeyboardLayout&&ownsVisible(view))send("stream.keyboard.layout.set",RhActions.obj("layout",checked?"simple":"full"));});input.addView(keyboardLayoutSwitch,new LinearLayout.LayoutParams(-1,dp(48)));
         keyboardButtonSwitch=new Switch(context);keyboardButtonSwitch.setText("显示键盘浮钮");keyboardButtonSwitch.setTextColor(Color.parseColor(inkColor));keyboardButtonSwitch.setTextSize(14);keyboardButtonSwitch.setContentDescription("显示键盘浮钮");keyboardButtonSwitch.setPadding(dp(4),0,dp(4),0);keyboardButtonSwitch.setMinimumHeight(dp(48));keyboardButtonSwitch.setTag("stream.keyboard.button.set");styleSwitch(keyboardButtonSwitch);
         keyboardButtonSwitch.setOnCheckedChangeListener((view,checked)->{if(!bindingKeyboardButton&&ownsVisible(view))send("stream.keyboard.button.set",RhActions.obj("enabled",checked));});input.addView(keyboardButtonSwitch,new LinearLayout.LayoutParams(-1,dp(48)));
+        doubleClickButtonSwitch=new Switch(context);doubleClickButtonSwitch.setText("显示双击浮钮");doubleClickButtonSwitch.setTextColor(Color.parseColor(inkColor));doubleClickButtonSwitch.setTextSize(14);doubleClickButtonSwitch.setContentDescription("显示双击浮钮");doubleClickButtonSwitch.setPadding(dp(4),0,dp(4),0);doubleClickButtonSwitch.setMinimumHeight(dp(48));doubleClickButtonSwitch.setTag("stream.double-click.button.set");styleSwitch(doubleClickButtonSwitch);
+        doubleClickButtonSwitch.setOnCheckedChangeListener((view,checked)->{if(!bindingDoubleClickButton&&ownsVisible(view))send("stream.double-click.button.set",RhActions.obj("enabled",checked));});input.addView(doubleClickButtonSwitch,new LinearLayout.LayoutParams(-1,dp(48)));
         scrollModeSwitch=new Switch(context);scrollModeSwitch.setText("滚动模式");scrollModeSwitch.setTextColor(Color.parseColor(inkColor));scrollModeSwitch.setTextSize(14);scrollModeSwitch.setContentDescription("滚动模式");scrollModeSwitch.setShowText(false);scrollModeSwitch.setSwitchMinWidth(dp(44));scrollModeSwitch.setMinHeight(dp(48));scrollModeSwitch.setPadding(dp(4),0,dp(4),0);scrollModeSwitch.setDefaultFocusHighlightEnabled(false);scrollModeSwitch.setTag("stream.scroll.set");
         android.graphics.drawable.StateListDrawable scrollFocus=new android.graphics.drawable.StateListDrawable();scrollFocus.addState(new int[]{-android.R.attr.state_enabled},surface(surfaceColor,null,10));scrollFocus.addState(new int[]{android.R.attr.state_pressed},surface(selectedColor,"#5274e8",10));scrollFocus.addState(new int[]{android.R.attr.state_focused},surface(selectedColor,"#5274e8",10));scrollFocus.addState(new int[]{},surface(surfaceColor,null,10));scrollModeSwitch.setBackground(scrollFocus);
         styleSwitch(scrollModeSwitch);
@@ -394,6 +396,7 @@ public final class RhStreamPanel {
         enabled(clickScrollModeSwitch,connected&&!busy);enabled(localCursorSwitch,connected&&!busy&&shownTrackpad);
         enabled(floatingKeyboardSwitch,connected&&!busy);
         enabled(keyboardButtonSwitch,connected&&!busy);
+        enabled(doubleClickButtonSwitch,connected&&!busy);
         enabled(keyboardLayoutSwitch,connected&&!busy);
         updateBounds();
         retainLocalFocus(local);
@@ -424,6 +427,7 @@ public final class RhStreamPanel {
     public void updateClickScrollMode(boolean enabled){if(disposed)return;clickScrollMode=enabled;if(panel==null)return;bindingClickScrollMode=true;try{clickScrollModeSwitch.setChecked(enabled);mode.setText(enabled?"点击与滚动":shownTrackpad?"触控板":"直接点击");}finally{bindingClickScrollMode=false;}}
     public void updateFloatingKeyboard(boolean enabled){if(disposed)return;floatingKeyboard=enabled;if(panel==null)return;bindingFloatingKeyboard=true;try{floatingKeyboardSwitch.setChecked(enabled);}finally{bindingFloatingKeyboard=false;}}
     public void updateKeyboardButton(boolean enabled){if(disposed||panel==null)return;bindingKeyboardButton=true;try{keyboardButtonSwitch.setChecked(enabled);}finally{bindingKeyboardButton=false;}}
+    public void updateDoubleClickButton(boolean enabled){if(disposed||panel==null)return;bindingDoubleClickButton=true;try{doubleClickButtonSwitch.setChecked(enabled);}finally{bindingDoubleClickButton=false;}}
     public void updateKeyboardLayout(boolean simple){if(disposed||panel==null)return;bindingKeyboardLayout=true;try{keyboardLayoutSwitch.setChecked(simple);}finally{bindingKeyboardLayout=false;}}
     public void updateZoom(float scale){zoomPercent=Math.round(scale*100);renderZoom();}
     private void renderZoom(){if(isExpanded()&&tab.equals("displays")&&zoomPercent!=shownZoomPercent){shownZoomPercent=zoomPercent;zoomLabel.setText("缩放 "+zoomPercent+"%");}}

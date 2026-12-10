@@ -44,6 +44,8 @@ public final class RhActions {
             ensureCatalogAction("stream.shortcut.pin.set","设置外置快捷键",obj("shortcut","string","pinned","optional boolean"));
             ensureCatalogAction("stream.overlay.move","移动外层悬浮按钮",obj("id","string","x","number","y","number"));
             ensureCatalogAction("stream.overlay.reset","重置外层按钮位置",obj());
+            ensureCatalogAction("stream.double-click.button.set","显示双击浮钮",obj("enabled","boolean"));
+            ensureCatalogAction("stream.mouse.double-click","发送双击",obj());
             File path=new File(context.getFilesDir(),"rhremote-control-token.txt");
             if(path.exists()){try(InputStream in=new FileInputStream(path)){token=new String(read(in,128),StandardCharsets.US_ASCII).trim();}}
             else{byte[] bytes=new byte[32];new SecureRandom().nextBytes(bytes);StringBuilder s=new StringBuilder();for(byte b:bytes)s.append(String.format(Locale.ROOT,"%02x",b&255));token=s.toString();try(OutputStream out=context.openFileOutput(path.getName(),Context.MODE_PRIVATE)){out.write(token.getBytes(StandardCharsets.US_ASCII));}}
