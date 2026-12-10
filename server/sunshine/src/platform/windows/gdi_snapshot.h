@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <windows.h>
 
@@ -62,15 +63,29 @@ namespace platf::dxgi {
       if (!SelectObject(memory, bitmaps[slot])) {
         return false;
       }
-      const bool copied = BitBlt(memory, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top, screen, bounds.left, bounds.top, SRCCOPY | CAPTUREBLT);
-      if (!copied) {
+      auto read = [&] {
+        return BitBlt(memory, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                      screen, bounds.left, bounds.top, SRCCOPY | CAPTUREBLT) && GdiFlush();
+      };
+      if (!read()) {
         return false;
       }
+      // Some indirect displays report success but return a single empty raster.
+      // Confirm a transition to black against the same monitor before drawing
+      // the cursor. A genuinely black desktop is delivered on this very poll.
+      bool black = all_rgb_black(slot);
+      if (black && !confirmed_black) {
+        if (!read()) {
+          return false;
+        }
+        black = all_rgb_black(slot);
+      }
+      confirmed_black = black;
       if (cursor) {
         draw_cursor();
-      }
-      if (!GdiFlush()) {
-        return false;
+        if (!GdiFlush()) {
+          return false;
+        }
       }
       if (previous < 0 || std::memcmp(pixels[slot], pixels[previous], bytes) != 0) {
         previous = static_cast<int>(slot);
@@ -80,6 +95,25 @@ namespace platf::dxgi {
     }
 
   private:
+    /** @brief Use the last nonblack pixel as a fast witness on an ordinary desktop. */
+    bool all_rgb_black(unsigned slot) {
+      const auto *data = static_cast<const std::uint32_t *>(pixels[slot]);
+      if ((data[witness] & 0x00ffffffu) != 0) {
+        return false;
+      }
+      const auto count = bytes / sizeof(*data);
+      for (size_t i = 0; i < count; ++i) {
+        if ((data[i] & 0x00ffffffu) != 0) {
+          witness = i;
+          return false;
+        }
+      }
+      return true;
+    }
+
+    size_t witness = 0;  ///< Last pixel known to contain visible color.
+    bool confirmed_black = false;  ///< The preceding desktop sample was verified black before cursor composition.
+
     /** @brief Composite the visible cursor at its actual hotspot in monitor coordinates. */
     void draw_cursor() {
       CURSORINFO cursor {sizeof(CURSORINFO)};

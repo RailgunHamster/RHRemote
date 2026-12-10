@@ -119,6 +119,18 @@ namespace {
     SetPixel(input, 1, 1, RGB(0, 255, 0));
     check(raster.sample(input, false, image) && image);
     check(static_cast<const BYTE *>(image)[1] == 255);
+    // Real black, including the first frame of a new capture, must arrive immediately.
+    PatBlt(input, 0, 0, 4, 4, BLACKNESS);
+    check(raster.sample(input, false, image) && image);
+    check(static_cast<const BYTE *>(image)[1] == 0);
+    check(raster.sample(input, false, image) && !image);
+    platf::dxgi::gdi_snapshot_t initial_black;
+    check(initial_black.init({1, 1, 3, 3}));
+    check(initial_black.sample(input, false, image) && image);
+    // A single dim edge pixel counts as a real change.
+    SetPixel(input, 2, 2, RGB(1, 0, 0));
+    check(raster.sample(input, false, image) && image);
+    check(static_cast<const BYTE *>(image)[14] == 1);
     DeleteDC(input);
     DeleteObject(bitmap);
   }
