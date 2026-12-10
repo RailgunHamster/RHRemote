@@ -657,6 +657,7 @@ namespace video {
    * @brief Synchronization state for one encode session.
    */
   struct sync_session_t {
+    int first_frame;  ///< First wire frame number for this encoder generation.
     sync_session_ctx_t *ctx;  ///< Shared capture/encode synchronization context.
     std::unique_ptr<encode_session_t> session;  ///< Active encoder session used by the capture thread.
   };
@@ -1766,6 +1767,7 @@ namespace video {
         });
 
         if (switch_display_event->peek()) {
+          BOOST_LOG(info) << "Capture reinit: client display switch requested";
           artificial_reinit = true;
           return false;
         }
@@ -2584,8 +2586,9 @@ namespace video {
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
     auto rh_trace = config.frame_trace.lock();
     rhremote::capture_stamp rh_source;
+    const int first_frame = frame_nr;
 
-    {
+    if (first_frame == 1) {
       // Load a dummy image into the AVFrame to ensure we have something to encode
       // even if we timeout waiting on the first frame. This is a relatively large
       // allocation which can be freed immediately after convert(), so we do this
@@ -2620,8 +2623,13 @@ namespace video {
       rhremote::frame_context rh_frame {rh_trace, rh_source, session->rh_frames.generation(), false, true};
 
       // Encode at a minimum FPS to avoid image quality issues with static content
-      if (!requested_idr_frame || images->peek()) {
-        if (auto img = images->pop(refresh_budget.remaining(std::chrono::steady_clock::now()))) {
+      const bool waiting_for_capture = rhremote::waiting_for_recovery_image(first_frame, rh_source.id != 0);
+      if (waiting_for_capture || !requested_idr_frame || images->peek()) {
+        auto wait = refresh_budget.remaining(std::chrono::steady_clock::now());
+        if (waiting_for_capture) {
+          wait = std::min(wait, rhremote::refresh_budget::duration {100ms});
+        }
+        if (auto img = images->pop(wait)) {
           frame_timestamp = img->frame_timestamp;
           rh_source = img->rh_capture;
           rh_frame.source = rh_source;
@@ -2650,6 +2658,9 @@ namespace video {
         break;
       }
 
+      if (waiting_for_capture && !rh_frame.fresh) {
+        continue;
+      }
       refresh_budget.submitted(std::chrono::steady_clock::now());
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp, rh_frame)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
@@ -2790,6 +2801,7 @@ namespace video {
     sync_session_t encode_session;
 
     encode_session.ctx = &ctx;
+    encode_session.first_frame = ctx.frame_nr;
 
     auto encode_device = make_encode_device(*disp, encoder, ctx.config);
     if (!encode_device) {
@@ -2974,6 +2986,10 @@ namespace video {
             frame_timestamp = img->frame_timestamp;
           }
 
+          if (rhremote::waiting_for_recovery_image(pos->first_frame, ctx->rh_source.id != 0)) {
+            ++pos;
+            continue;
+          }
           if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp, rh_frame)) {
             BOOST_LOG(error) << "Could not encode video packet"sv;
             invalidate_session_encoder_probe(encoder);
@@ -2988,6 +3004,7 @@ namespace video {
         })
 
         if (switch_display_event->peek()) {
+          BOOST_LOG(info) << "Capture reinit: client display switch requested";
           ec = platf::capture_e::reinit;
           return false;
         }

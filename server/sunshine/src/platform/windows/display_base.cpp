@@ -173,6 +173,7 @@ namespace platf::dxgi {
       case WAIT_ABANDONED:
       case DXGI_ERROR_ACCESS_LOST:
       case DXGI_ERROR_ACCESS_DENIED:
+        BOOST_LOG(info) << "Capture reinit: AcquireNextFrame HRESULT 0x" << util::hex(status).to_string_view();
         return capture_e::reinit;
       default:
         BOOST_LOG(error) << "Couldn't acquire next frame [0x"sv << util::hex(status).to_string_view();
@@ -204,6 +205,7 @@ namespace platf::dxgi {
         return capture_e::ok;
 
       case DXGI_ERROR_ACCESS_LOST:
+        BOOST_LOG(info) << "Capture reinit: ReleaseFrame lost duplication access";
         return capture_e::reinit;
 
       default:
@@ -261,6 +263,7 @@ namespace platf::dxgi {
       // display or GPU changes. We should reinit to examine the updated state of
       // the display subsystem. It is recommended to call this once per frame.
       if (!factory->IsCurrent()) {
+        BOOST_LOG(info) << "Capture reinit: DXGI factory changed";
         return platf::capture_e::reinit;
       }
 

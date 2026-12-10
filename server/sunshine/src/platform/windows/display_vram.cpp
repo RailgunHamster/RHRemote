@@ -1449,16 +1449,15 @@ namespace platf::dxgi {
     enum class ofa {
       forward_last_img,
       copy_last_surface_and_blend_cursor,
-      dummy_fallback,
+      no_image,
     };
 
     auto last_frame_action = lfa::nothing;
-    auto out_frame_action = ofa::dummy_fallback;
+    auto out_frame_action = ofa::no_image;
 
     if (capture_format == DXGI_FORMAT_UNKNOWN) {
-      // We don't know the final capture format yet, so we will encode a black dummy image
-      last_frame_action = lfa::nothing;
-      out_frame_action = ofa::dummy_fallback;
+      // Keep cursor metadata, but wait for a real desktop texture.
+      return capture_e::timeout;
     } else {
       if (src) {
         // We got a new frame from DesktopDuplication...
@@ -1717,33 +1716,8 @@ namespace platf::dxgi {
           break;
         }
 
-      case ofa::dummy_fallback:
-        {
-          if (!pull_free_image_cb(img_out)) {
-            return capture_e::interrupted;
-          }
-
-          // Clear the image if it has been used as a dummy.
-          // It can have the mouse cursor blended onto it.
-          auto old_d3d_img = (img_d3d_t *) img_out.get();
-          bool reclear_dummy = !old_d3d_img->blank && old_d3d_img->capture_texture;
-
-          auto [d3d_img, lock] = get_locked_d3d_img(img_out, true);
-          if (!d3d_img) {
-            return capture_e::error;
-          }
-
-          if (reclear_dummy) {
-            const float rgb_black[] = {0.0f, 0.0f, 0.0f, 0.0f};
-            device_ctx->ClearRenderTargetView(d3d_img->capture_rt.get(), rgb_black);
-          }
-
-          if (blend_mouse_cursor_flag) {
-            blend_cursor(*d3d_img);
-          }
-
-          break;
-        }
+      case ofa::no_image:
+        return capture_e::timeout;
     }
 
     // Perform delayed destruction of the unused surface if the time is due.

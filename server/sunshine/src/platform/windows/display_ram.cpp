@@ -316,6 +316,10 @@ namespace platf::dxgi {
       }
     }
 
+    // Pointer metadata may precede the first desktop texture after an access loss.
+    if (capture_format == DXGI_FORMAT_UNKNOWN) {
+      return capture_e::timeout;
+    }
     {
       rhremote::capture_work_scope scope(work, rhremote::capture_work_step::image_pool);
       if (!pull_free_image_cb(img_out)) {
@@ -324,47 +328,38 @@ namespace platf::dxgi {
     }
     auto img = (img_t *) img_out.get();
 
-    // If we don't know the final capture format yet, encode a dummy image
-    if (capture_format == DXGI_FORMAT_UNKNOWN) {
-      BOOST_LOG(debug) << "Capture format is still unknown. Encoding a blank image"sv;
-
-      if (dummy_img(img)) {
-        return capture_e::error;
-      }
-    } else {
-      // Map the staging texture for CPU access (making it inaccessible for the GPU)
-      {
-        rhremote::capture_work_scope scope(work, rhremote::capture_work_step::map);
-        status = device_ctx->Map(texture.get(), 0, D3D11_MAP_READ, 0, &img_info);
-      }
-      if (FAILED(status)) {
-        BOOST_LOG(error) << "Failed to map texture [0x"sv << util::hex(status).to_string_view() << ']';
-
-        return capture_e::error;
-      }
-
-      // Now that we know the capture format, we can finish creating the image
-      {
-        rhremote::capture_work_scope scope(work, rhremote::capture_work_step::image_setup);
-        if (complete_img(img, false)) {
-          device_ctx->Unmap(texture.get(), 0);
-          img_info.pData = nullptr;
-          return capture_e::error;
-        }
-      }
-
-      {
-        rhremote::capture_work_scope scope(work, rhremote::capture_work_step::cpu_copy);
-        std::copy_n((std::uint8_t *) img_info.pData, height * img_info.RowPitch, (std::uint8_t *) img->data);
-      }
-
-      // Unmap the staging texture to allow GPU access again
-      {
-        rhremote::capture_work_scope scope(work, rhremote::capture_work_step::unmap);
-        device_ctx->Unmap(texture.get(), 0);
-      }
-      img_info.pData = nullptr;
+    // Map the staging texture for CPU access (making it inaccessible for the GPU)
+    {
+      rhremote::capture_work_scope scope(work, rhremote::capture_work_step::map);
+      status = device_ctx->Map(texture.get(), 0, D3D11_MAP_READ, 0, &img_info);
     }
+    if (FAILED(status)) {
+      BOOST_LOG(error) << "Failed to map texture [0x"sv << util::hex(status).to_string_view() << ']';
+
+      return capture_e::error;
+    }
+
+    // Now that we know the capture format, we can finish creating the image
+    {
+      rhremote::capture_work_scope scope(work, rhremote::capture_work_step::image_setup);
+      if (complete_img(img, false)) {
+        device_ctx->Unmap(texture.get(), 0);
+        img_info.pData = nullptr;
+        return capture_e::error;
+      }
+    }
+
+    {
+      rhremote::capture_work_scope scope(work, rhremote::capture_work_step::cpu_copy);
+      std::copy_n((std::uint8_t *) img_info.pData, height * img_info.RowPitch, (std::uint8_t *) img->data);
+    }
+
+    // Unmap the staging texture to allow GPU access again
+    {
+      rhremote::capture_work_scope scope(work, rhremote::capture_work_step::unmap);
+      device_ctx->Unmap(texture.get(), 0);
+    }
+    img_info.pData = nullptr;
 
     if (cursor_visible && cursor.visible) {
       rhremote::capture_work_scope scope(work, rhremote::capture_work_step::cursor);

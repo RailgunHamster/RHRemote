@@ -28,6 +28,15 @@ namespace {
     require(rhremote::minimum_refresh_target(60, 120) == 60);
   }
 
+  /** @brief Preserve startup keepalives and static refreshes, but never send a replacement encoder's placeholder. */
+  void gate_recovery_frames() {
+    require(!rhremote::waiting_for_recovery_image(1, false));
+    require(rhremote::waiting_for_recovery_image(274, false));
+    require(rhremote::waiting_for_recovery_image(278, false));
+    require(!rhremote::waiting_for_recovery_image(278, true));
+    require(!rhremote::waiting_for_recovery_image(1, true));
+  }
+
   /** @brief A global 60 FPS refresh floor must not create 60 FPS work for a 30 FPS client. */
   void clamp_excessive_floors() {
     for (int requested : {24, 30, 60, 120}) {
@@ -105,6 +114,7 @@ namespace {
 
 #ifdef RHREMOTE_VIDEO_PACING_STANDALONE
 int main() {
+  gate_recovery_frames();
   preserve_lower_floors();
   clamp_excessive_floors();
   bound_invalid_inputs();
@@ -114,6 +124,10 @@ int main() {
   reject_invalid_budgets();
 }
 #else
+TEST(RhRemoteVideoPacing, GateRecoveryFrames) {
+  gate_recovery_frames();
+}
+
 TEST(RhRemoteVideoPacing, PreserveLowerFloors) {
   preserve_lower_floors();
 }

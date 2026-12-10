@@ -23,6 +23,16 @@ namespace rhremote {
     return std::min(target, ceiling);
   }
 
+  /**
+   * @brief A replacement encoder must receive pixels from its own capture before repeating frames.
+   * @param first_frame First wire frame number of this encoder generation (one for a new stream).
+   * @param has_source Whether an actual captured image has been converted in this generation.
+   * @return True while only the synthetic startup image is available on an established stream.
+   */
+  constexpr bool waiting_for_recovery_image(int first_frame, bool has_source) {
+    return first_frame > 1 && !has_source;
+  }
+
   /** @brief Budget the whole idle-frame interval, including encoding and other loop work. */
   class refresh_budget {
   public:
