@@ -96,6 +96,7 @@ public static class RhDisplayConfig {
         do {
             rc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm);
             if (rc != 0) throw new RhDisplayConfigException("GetDisplayConfigBufferSizes", rc);
+            if (np == 0) return new List<RhDisplayPath>();
             paths = new PATH_INFO[np]; modes = new MODE_INFO[nm];
             rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
         } while (rc == ERROR_INSUFFICIENT_BUFFER);

@@ -138,6 +138,10 @@ fn query(owned: &OwnedSpec) -> Result<Vec<Display>, String> {
             GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm)
                 .ok()
                 .map_err(|e| e.to_string())?;
+            // QueryDisplayConfig rejects empty buffers when the last monitor disconnects.
+            if np == 0 {
+                return Ok(Vec::new());
+            }
             if np > 256 || nm > 1024 {
                 return Err("Display topology exceeds bounded inventory".into());
             }
@@ -511,7 +515,11 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
     }
 
     let capture_started = Instant::now();
-    let capture = crate::displays::capture_order()?;
+    let capture = if before.is_empty() {
+        json!({"names": [], "diagnostics": []})
+    } else {
+        crate::displays::capture_order()?
+    };
     let capture_ms = capture_started.elapsed().as_secs_f64() * 1000.0;
     let mut displays = query(&owned_spec)?;
     if topology(&before) != topology(&displays) {

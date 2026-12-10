@@ -19,8 +19,9 @@ try {
         } finally {if(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path -Force}}
     }
     function Inventory {
-        $order=@(CaptureOrder)
         $paths=@([RhDisplayConfig]::Query())
+        if($paths.Count -eq 0){return}
+        $order=@(CaptureOrder)
         @($paths|ForEach-Object {
             $p=$_;$index=[Array]::IndexOf($order,$p.GdiDeviceName)
             $rawId=if($null -ne $p.MonitorDevicePath){[string]$p.MonitorDevicePath}else{''}
@@ -42,6 +43,11 @@ try {
         $selected=@($displays|Where-Object {$_.available -and -not $_.virtual}|Sort-Object @{Expression='primary';Descending=$true},captureIndex)|Select-Object -First 1
     }
     if($request.mode -ne 'list' -and -not $selected){
+        if($displays.Count -eq 0){
+            $result=@{ok=$true;needsSudoVda=$true;beforePhysicals=@()}
+            [IO.File]::WriteAllText($OutputFile,($result|ConvertTo-Json -Compress),$utf8)
+            return
+        }
         throw 'Virtual display preparation is handled natively via SudoVDA inside RHRemoteHost.'
     }
     $settingsFile=Join-Path $root 'host-settings.json'
