@@ -5698,7 +5698,7 @@ dependencies = [
 
 [[package]]
 name = "rhremote-ui"
-version = "0.2.39"
+version = "0.2.40"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
