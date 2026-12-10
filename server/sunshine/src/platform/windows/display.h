@@ -597,13 +597,12 @@ namespace platf::dxgi {
     std::chrono::steady_clock::time_point last_protected_content_warning_time {};  ///< Last protected content warning time.
 
     /**
-     * @brief Initialize WGC capture for the selected display.
+     * @brief Initialize Desktop Duplication capture for the selected display.
      *
      * @param display Display object or identifier associated with the operation.
-     * @param config Configuration values to apply.
      * @return 0 on success; nonzero or negative platform status on failure.
      */
-    int init(display_base_t *display, const ::video::config_t &config);
+    int init(display_base_t *display);
     /**
      * @brief Acquire the next frame from the Windows capture backend.
      *
@@ -623,11 +622,24 @@ namespace platf::dxgi {
     /**
      * @brief Release resources associated with frame.
      *
+     * @param recover Attempt in-place recovery only during live capture.
      * @return Capture status after releasing the current frame.
      */
-    capture_e release_frame();
+    capture_e release_frame(bool recover = true);
 
     ~duplication_t();
+
+  private:
+    display_base_t *owner {};  ///< Enclosing display, owning the original output and D3D device.
+    DXGI_OUTPUT_DESC original_output {};  ///< Desktop geometry and monitor identity at creation.
+    DXGI_OUTDUPL_DESC original_mode {};  ///< Capture mode of the original healthy interface.
+    bool default_desktop {};  ///< Original duplication was created on the normal interactive desktop.
+    std::optional<std::chrono::steady_clock::time_point> recovering_since;  ///< Reopen time until a real presentation arrives.
+
+    /** @brief Duplicate the original output once with the original capture formats. */
+    HRESULT open();
+    /** @brief Reopen a lost interface without discarding a compatible active encoder. */
+    bool recover_access();
   };
 
   /**

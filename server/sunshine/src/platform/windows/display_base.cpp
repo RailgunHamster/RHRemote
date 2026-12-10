@@ -43,6 +43,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 
 #include "capture_context.h"
 #include "display.h"
+#include "duplication_recovery.h"
 #include "misc.h"
 #include "rhremote_encoder_environment.h"
 #include "src/config.h"
@@ -58,78 +59,52 @@ namespace platf {
 namespace platf::dxgi {
   namespace bp = boost::process::v1;
 
-  /**
-   * DDAPI-specific initialization goes here.
-   */
-  int duplication_t::init(display_base_t *display, const ::video::config_t &config) {
+  /** @brief Identify the normal interactive desktop without changing the capture thread's desktop. */
+  static bool is_default_desktop(HDESK desktop) {
+    wchar_t name[32] {};
+    DWORD size = 0;
+    return desktop && GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &size) && _wcsicmp(name, L"Default") == 0;
+  }
+
+  HRESULT duplication_t::open() {
+    output5_t output5;
+    if (SUCCEEDED(owner->output->QueryInterface(IID_IDXGIOutput5, (void **) &output5))) {
+      const auto formats = owner->get_supported_capture_formats();
+      if (formats.empty()) {
+        return DXGI_ERROR_UNSUPPORTED;
+      }
+      return output5->DuplicateOutput1(owner->device.get(), 0, static_cast<UINT>(formats.size()), formats.data(), &dup);
+    }
+    output1_t output1;
+    auto status = owner->output->QueryInterface(IID_IDXGIOutput1, (void **) &output1);
+    return FAILED(status) ? status : output1->DuplicateOutput(owner->device.get(), &dup);
+  }
+
+  int duplication_t::init(display_base_t *display) {
     rhremote::scope rh_scope("dda_duplicate_output");
-    HRESULT status;
-
-    // Capture format will be determined from the first call to AcquireNextFrame()
+    owner = display;
     display->capture_format = DXGI_FORMAT_UNKNOWN;
-
-    // FIXME: Duplicate output on RX580 in combination with DOOM (2016) --> BSOD
-    {
-      // IDXGIOutput5 is optional, but can provide improved performance and wide color support
-      dxgi::output5_t output5 {};
-      status = display->output->QueryInterface(IID_IDXGIOutput5, (void **) &output5);
+    HRESULT status = E_FAIL;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      if (attempt) {
+        std::this_thread::sleep_for(200ms);
+      }
+      syncThreadDesktop();
+      status = open();
       if (SUCCEEDED(status)) {
-        // Ask the display implementation which formats it supports
-        auto supported_formats = display->get_supported_capture_formats();
-        if (supported_formats.empty()) {
-          BOOST_LOG(warning) << "No compatible capture formats for this encoder"sv;
-          return -1;
-        }
-
-        // We try this twice, in case we still get an error on reinitialization
-        for (int x = 0; x < 2; ++x) {
-          // Ensure we can duplicate the current display
-          syncThreadDesktop();
-
-          status = output5->DuplicateOutput1((IUnknown *) display->device.get(), 0, supported_formats.size(), supported_formats.data(), &dup);
-          if (SUCCEEDED(status)) {
-            break;
-          }
-          std::this_thread::sleep_for(200ms);
-        }
-
-        // We don't retry with DuplicateOutput() because we can hit this codepath when we're racing
-        // with mode changes and we don't want to accidentally fall back to suboptimal capture if
-        // we get unlucky and succeed below.
-        if (FAILED(status)) {
-          BOOST_LOG(warning) << "DuplicateOutput1 Failed [0x"sv << util::hex(status).to_string_view() << ']';
-          return -1;
-        }
-      } else {
-        BOOST_LOG(warning) << "IDXGIOutput5 is not supported by your OS. Capture performance may be reduced."sv;
-
-        dxgi::output1_t output1 {};
-        status = display->output->QueryInterface(IID_IDXGIOutput1, (void **) &output1);
-        if (FAILED(status)) {
-          BOOST_LOG(error) << "Failed to query IDXGIOutput1 from the output"sv;
-          return -1;
-        }
-
-        for (int x = 0; x < 2; ++x) {
-          // Ensure we can duplicate the current display
-          syncThreadDesktop();
-
-          status = output1->DuplicateOutput((IUnknown *) display->device.get(), &dup);
-          if (SUCCEEDED(status)) {
-            break;
-          }
-          std::this_thread::sleep_for(200ms);
-        }
-
-        if (FAILED(status)) {
-          BOOST_LOG(error) << "DuplicateOutput Failed [0x"sv << util::hex(status).to_string_view() << ']';
-          return -1;
-        }
+        break;
       }
     }
+    if (FAILED(status)) {
+      BOOST_LOG(warning) << "DuplicateOutput failed [0x" << util::hex(status).to_string_view() << ']';
+      return -1;
+    }
+    default_desktop = SUCCEEDED(owner->output->GetDesc(&original_output)) &&
+                      is_default_desktop(GetThreadDesktop(GetCurrentThreadId()));
 
     DXGI_OUTDUPL_DESC dup_desc;
     dup->GetDesc(&dup_desc);
+    original_mode = dup_desc;
 
     BOOST_LOG(info) << "Desktop resolution ["sv << dup_desc.ModeDesc.Width << 'x' << dup_desc.ModeDesc.Height << ']';
     BOOST_LOG(info) << "Desktop format ["sv << display->dxgi_format_to_string(dup_desc.ModeDesc.Format) << ']';
@@ -148,6 +123,37 @@ namespace platf::dxgi {
     return 0;
   }
 
+  bool duplication_t::recover_access() {
+    if (!default_desktop || recovering_since || owner->capture_format == DXGI_FORMAT_UNKNOWN ||
+        !owner->factory->IsCurrent() || FAILED(owner->device->GetDeviceRemovedReason())) {
+      return false;
+    }
+    auto input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    const bool normal = is_default_desktop(input);
+    if (input) {
+      CloseDesktop(input);
+    }
+    DXGI_OUTPUT_DESC output {};
+    if (!normal || !is_default_desktop(GetThreadDesktop(GetCurrentThreadId())) ||
+        FAILED(owner->output->GetDesc(&output)) || !recovery::same_output(original_output, output)) {
+      return false;
+    }
+
+    // Windows requires releasing the invalid interface before duplicating the same output again.
+    DXGI_OUTDUPL_DESC after {};
+    dup.reset();
+    const auto start = std::chrono::steady_clock::now();
+    if (FAILED(open())) {
+      return false;
+    }
+    dup->GetDesc(&after);
+    if (!recovery::same_mode(original_mode, after) || !owner->factory->IsCurrent()) {
+      return false;
+    }
+    recovering_since = start;
+    return true;
+  }
+
   capture_e duplication_t::next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p) {
     auto capture_status = release_frame();
     if (capture_status != capture_e::ok) {
@@ -155,6 +161,21 @@ namespace platf::dxgi {
     }
 
     auto status = dup->AcquireNextFrame(timeout.count(), &frame_info, res_p);
+
+    if (recovering_since && (status == S_OK || status == DXGI_ERROR_WAIT_TIMEOUT)) {
+      if (status == S_OK) {
+        has_frame = true;
+      }
+      const auto elapsed = std::chrono::steady_clock::now() - *recovering_since;
+      const auto next = recovery::classify(status == S_OK && frame_info.LastPresentTime.QuadPart != 0, elapsed);
+      if (next == recovery::frame::ready) {
+        BOOST_LOG(info) << "Desktop duplication resumed on existing encoder after "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms";
+        recovering_since.reset();
+      } else {
+        return next == recovery::frame::wait ? capture_e::timeout : capture_e::reinit;
+      }
+    }
 
     switch (status) {
       case S_OK:
@@ -170,8 +191,12 @@ namespace platf::dxgi {
         return capture_e::ok;
       case DXGI_ERROR_WAIT_TIMEOUT:
         return capture_e::timeout;
-      case WAIT_ABANDONED:
       case DXGI_ERROR_ACCESS_LOST:
+        if (recover_access()) {
+          return capture_e::timeout;
+        }
+        [[fallthrough]];
+      case WAIT_ABANDONED:
       case DXGI_ERROR_ACCESS_DENIED:
         BOOST_LOG(info) << "Capture reinit: AcquireNextFrame HRESULT 0x" << util::hex(status).to_string_view();
         return capture_e::reinit;
@@ -182,14 +207,14 @@ namespace platf::dxgi {
   }
 
   capture_e duplication_t::reset(dup_t::pointer dup_p) {
-    auto capture_status = release_frame();
+    auto capture_status = release_frame(false);
 
     dup.reset(dup_p);
 
     return capture_status;
   }
 
-  capture_e duplication_t::release_frame() {
+  capture_e duplication_t::release_frame(bool recover) {
     if (!has_frame) {
       return capture_e::ok;
     }
@@ -205,6 +230,9 @@ namespace platf::dxgi {
         return capture_e::ok;
 
       case DXGI_ERROR_ACCESS_LOST:
+        if (recover && recover_access()) {
+          return capture_e::ok;
+        }
         BOOST_LOG(info) << "Capture reinit: ReleaseFrame lost duplication access";
         return capture_e::reinit;
 
@@ -215,7 +243,7 @@ namespace platf::dxgi {
   }
 
   duplication_t::~duplication_t() {
-    release_frame();
+    release_frame(false);
   }
 
   capture_e display_base_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) {

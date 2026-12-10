@@ -1,0 +1,67 @@
+/**
+ * @file tests/unit/test_rhremote_duplication_recovery.cpp
+ * @brief Exercise Windows monitor identity, source compatibility and forward progress after access loss.
+ */
+#ifdef _WIN32
+  #include "src/platform/windows/duplication_recovery.h"
+  #include <cstdlib>
+  #ifndef RHREMOTE_DUPLICATION_STANDALONE
+    #include <gtest/gtest.h>
+  #endif
+namespace {
+  using namespace platf::dxgi::recovery;
+  using namespace std::chrono_literals;
+
+  /** @brief Fail identically in standalone and GoogleTest runs. */
+  void check(bool ok) {
+    if (!ok) std::abort();
+  }
+  /** @brief A mode change, different output, or failure to present must reach full capture initialization. */
+  void verify_reopen() {
+    DXGI_OUTPUT_DESC original {};
+    original.AttachedToDesktop = TRUE;
+    original.Monitor = reinterpret_cast<HMONITOR>(1);
+    original.DesktopCoordinates = {0, 0, 2520, 1680};
+    check(same_output(original, original));
+    for (unsigned i = 0; i < 5; ++i) {
+      auto other = original;
+      switch (i) {
+        case 0: other.Monitor = nullptr; break;
+        case 1: other.DesktopCoordinates.left++; break;
+        case 2: other.AttachedToDesktop = FALSE; break;
+        case 3: other.DeviceName[0] = L'X'; break;
+        case 4: other.Rotation = DXGI_MODE_ROTATION_ROTATE90; break;
+      }
+      check(!same_output(original, other));
+    }
+    DXGI_OUTDUPL_DESC mode {};
+    mode.ModeDesc.Width = 2520;
+    mode.ModeDesc.Height = 1680;
+    mode.ModeDesc.RefreshRate = {60, 1};
+    check(same_mode(mode, mode));
+    for (unsigned i = 0; i < 8; ++i) {
+      auto other = mode;
+      switch (i) {
+        case 0: other.ModeDesc.Width++; break;
+        case 1: other.ModeDesc.Height++; break;
+        case 2: other.ModeDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
+        case 3: other.Rotation = DXGI_MODE_ROTATION_ROTATE90; break;
+        case 4: other.ModeDesc.RefreshRate.Numerator++; break;
+        case 5: other.ModeDesc.RefreshRate.Denominator++; break;
+        case 6: other.ModeDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE; break;
+        case 7: other.ModeDesc.Scaling = DXGI_MODE_SCALING_STRETCHED; break;
+      }
+      check(!same_mode(mode, other));
+    }
+    check(classify(false, 399ms) == frame::wait);
+    check(classify(false, 400ms) == frame::rebuild);
+    check(classify(true, 0ms) == frame::ready);
+    check(classify(true, 400ms) == frame::ready);
+  }
+}  // namespace
+  #ifdef RHREMOTE_DUPLICATION_STANDALONE
+int main() { verify_reopen(); }
+  #else
+TEST(RhRemoteDuplicationRecovery, ReopenSameOutputAndWaitForPresentation) { verify_reopen(); }
+  #endif
+#endif
