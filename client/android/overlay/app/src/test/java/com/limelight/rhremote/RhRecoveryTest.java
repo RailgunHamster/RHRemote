@@ -279,6 +279,13 @@ public class RhRecoveryTest {
         cleanup.accept(false);assertTrue(RhActions.hasStream());
         cleanup.accept(true);cleanup=null;idle();assertFalse(RhActions.hasStream());assertEquals(0,resolutions);
     }
+    @Test public void interruptionAfterManualCloseDoesNotStartRecoveryOrRelaunch(){
+        RhActions.clearConnectionError();recovery=make(Runnable::run);recovery.frame();
+        recovery.background();idle();assertNotNull(cleanup);
+        assertTrue(recovery.terminated(MoonBridge.ML_ERROR_NO_VIDEO_TRAFFIC));idle();
+        assertEquals(0,resolutions);assertNull(org.robolectric.Shadows.shadowOf(activity).getNextStartedActivity());
+        cleanup.accept(true);cleanup=null;idle();assertFalse(RhActions.hasStream());
+    }
     @Test public void routeBurstAndRecoveryOriginAreBoundedAndTransient()throws Exception{
         RhRecoveryPolicy p=new RhRecoveryPolicy(new JSONObject(),1000);
         assertEquals(-1,p.failure(0,2000,"lan","host",false));assertEquals(0,p.excluded().length());

@@ -4,6 +4,7 @@
 pub struct Policy {
     pub attempts: u8,
     armed: bool,
+    rendered_current: bool,
     started: Option<u64>,
     next: Option<u64>,
     healthy: Option<u64>,
@@ -116,6 +117,7 @@ impl Policy {
     pub fn observe(&mut self, now: u64, alive: bool, rendered: bool, eligible: bool) -> Decision {
         if alive && rendered {
             self.armed = true;
+            self.rendered_current = true;
             let healthy = *self.healthy.get_or_insert(now);
             if now.saturating_sub(healthy) >= 10_000 {
                 self.attempts = 0;
@@ -127,7 +129,7 @@ impl Policy {
             return Decision::Idle;
         }
         self.healthy = None;
-        if !self.armed || (!eligible && self.attempts == 0) {
+        if !self.armed || (!eligible && (self.attempts == 0 || self.rendered_current)) {
             return Decision::Idle;
         }
         let started = *self.started.get_or_insert(now);
@@ -147,6 +149,7 @@ impl Policy {
         }
         self.next = None;
         self.attempts += 1;
+        self.rendered_current = false;
         Decision::Launch
     }
 }
@@ -256,6 +259,18 @@ mod tests {
         p.observe(3000, false, false, false);
         assert_eq!(p.observe(6000, false, false, false), Decision::Launch);
         assert_eq!(p.observe(7000, false, false, false), Decision::Exhausted);
+    }
+    #[test]
+    fn clean_exit_after_rendered_recovery_attempt_does_not_relaunch() {
+        let mut p = Policy::default();
+        p.observe(0, true, true, false);
+        assert_eq!(p.observe(100, false, false, true), Decision::Waiting);
+        assert_eq!(p.observe(600, false, false, true), Decision::Launch);
+        p.observe(1_000, true, true, false);
+        p.observe(2_500, true, true, false);
+        assert_eq!(p.attempts, 1);
+        assert_eq!(p.observe(3_000, false, false, false), Decision::Idle);
+        assert_eq!(p.observe(6_000, false, false, false), Decision::Idle);
     }
     #[test]
     fn hung_retry_times_out_and_a_healthy_session_rearms() {

@@ -105,45 +105,76 @@ pub fn run_for_peer(helper: &Path, request: Value, sunshine_port: Option<u16>, p
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
             .ok_or("Invalid virtual display height")?;
-        let replace = || crate::sudovda::ensure_display(width, height, 60);
-        let ensure = if let Some(port) = sunshine_port
-            && (crate::sudovda::active_target().is_some() || value["hasOwnedDisplay"] == true)
-        {
-            crate::sudovda::check_reservation(peer_id)?;
-            crate::updates::windows::with_idle_streams(
-                &crate::updates::windows::root()?, port, std::time::Duration::ZERO, replace,
-            )?
-        } else {
-            replace()?
-        };
-        let verify_req = json!({
-            "mode": "verify-sudovda",
-            "width": width,
-            "height": height,
-            "sudovdaTarget": ensure.target,
-            "created": ensure.created,
-            "adapterEnabled": ensure.adapter_enabled,
-            "beforePhysicals": value["beforePhysicals"],
-        });
-        let verified = run_worker(&root, &verify_req);
-        value = match verified {
-            Ok(v) if v["ok"] != false => v,
-            Ok(v) => {
-                if ensure.created {
-                    crate::sudovda::remove_owned_display()?;
+        let replace_existing =
+            crate::sudovda::active_target().is_some() || value["hasOwnedDisplay"] == true;
+        let setup_sudovda = || -> Result<Value, String> {
+            let replace = || crate::sudovda::ensure_display(width, height, 60, replace_existing);
+            let ensure = if let Some(port) = sunshine_port && replace_existing {
+                crate::sudovda::check_reservation(peer_id)?;
+                crate::updates::windows::with_idle_streams(
+                    &crate::updates::windows::root()?, port, std::time::Duration::ZERO, replace,
+                )?
+            } else {
+                replace()?
+            };
+            let verify_req = json!({
+                "mode": "verify-sudovda",
+                "width": width,
+                "height": height,
+                "sudovdaTarget": ensure.target,
+                "created": ensure.created,
+                "adapterEnabled": ensure.adapter_enabled,
+                "beforePhysicals": value["beforePhysicals"],
+            });
+            match run_worker(&root, &verify_req) {
+                Ok(v) if v["ok"] != false => Ok(v),
+                Ok(v) => {
+                    if ensure.created {
+                        let _ = crate::sudovda::remove_owned_display();
+                    }
+                    Err(v["error"]
+                        .as_str()
+                        .unwrap_or("SudoVDA verification failed")
+                        .into())
                 }
-                return Err(v["error"]
-                    .as_str()
-                    .unwrap_or("SudoVDA verification failed")
-                    .into());
-            }
-            Err(e) => {
-                if ensure.created {
-                    crate::sudovda::remove_owned_display()?;
+                Err(e) => {
+                    if ensure.created {
+                        let _ = crate::sudovda::remove_owned_display();
+                    }
+                    Err(e)
                 }
-                return Err(e);
             }
         };
+        let has_real_physical = value["beforePhysicals"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty());
+        value = match setup_sudovda() {
+            Ok(v) => v,
+            Err(err)
+                if initial_req["mode"] == "auto"
+                    && has_real_physical
+                    && !err.contains("active")
+                    && !err.contains("Another client is preparing")
+                    && !err.contains("handshake to retire") =>
+            {
+                let mut fallback_req = initial_req.clone();
+                fallback_req["allowMismatchedPhysical"] = json!(true);
+                run_worker(&root, &fallback_req)?
+            }
+            Err(err) => return Err(err),
+        };
+    } else if value["removeStaleOwned"] == true
+        && let Some(port) = sunshine_port
+        && let Ok(sunshine_root) = crate::updates::windows::root()
+        && crate::updates::windows::with_idle_streams(
+            &sunshine_root,
+            port,
+            std::time::Duration::ZERO,
+            crate::sudovda::remove_stale_owned_display,
+        )
+        .is_ok()
+    {
+        value = run_worker(&root, &initial_req)?;
     }
     if value["ok"] == false {
         Err(value["error"]

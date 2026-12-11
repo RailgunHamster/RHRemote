@@ -665,6 +665,91 @@ mod recovery_transport_tests {
         assert!(!p.stop_requested.load(Ordering::SeqCst));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn manual_close_after_recovery_does_not_relaunch_or_fail() {
+        let root = std::env::temp_dir().join(format!(
+            "rhremote-manual-close-{}",
+            rhremote_core::random_token().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let (pid_tx, pid_rx) = std::sync::mpsc::channel::<u32>();
+        let worker = std::thread::spawn(move || {
+            let pid = pid_rx.recv().unwrap();
+            server.recv().unwrap().respond(tiny_http::Response::from_string(
+                owned_json(r#"{"streaming":true,"firstFrame":true,"phase":"connected","retryEligible":false}"#, pid),
+            )).unwrap();
+        });
+        let mut p = NativePlatform::new(
+            PathBuf::from("missing-test-engine.exe"),
+            "test-local-token".into(),
+            root.clone(),
+        ).unwrap();
+        p.port = port;
+        let child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 20"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(0x08000000).spawn().unwrap();
+        let pid = child.id();
+        pid_tx.send(pid).unwrap();
+        *p.child.lock().unwrap() = Some(child);
+        let mut recovery = Recovery::new(json!({"profile":{}}));
+        recovery.policy.observe(0, true, true, false);
+        recovery.policy.observe(100, false, false, true);
+        assert_eq!(recovery.policy.observe(600, false, false, true), crate::recovery::Decision::Launch);
+        *p.recovery.lock().unwrap() = Some(recovery);
+        let connected = p.state().unwrap();
+        worker.join().unwrap();
+        assert_eq!(connected["phase"], "connected");
+        assert_eq!(connected["reconnectAttempts"], 1);
+        fs::write(
+            &p.session_status,
+            owned_json(r#"{"streaming":false,"firstFrame":true,"localDisconnect":true,"retryEligible":false,"phase":"transport_closed","transportReleased":true,"error":""}"#, pid),
+        ).unwrap();
+        let closed = p.state().unwrap();
+        assert_eq!(closed["phase"], "disconnected");
+        assert_eq!(closed["error"], "");
+        assert_eq!(closed["streaming"], false);
+        assert!(p.recovery.lock().unwrap().is_none());
+        assert!(p.child.lock().unwrap().is_none());
+        stop_fixture(&p);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_status_file_from_previous_pid_does_not_trigger_retry_after_exit() {
+        let root = std::env::temp_dir().join(format!(
+            "rhremote-stale-retry-{}",
+            rhremote_core::random_token().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let p = NativePlatform::new(
+            PathBuf::from("missing-test-engine.exe"),
+            "test-local-token".into(),
+            root.clone(),
+        ).unwrap();
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Milliseconds 10"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(0x08000000).spawn().unwrap();
+        let pid = child.id();
+        let _ = child.wait();
+        *p.child.lock().unwrap() = Some(child);
+        let mut recovery = Recovery::new(json!({"profile":{}}));
+        recovery.policy.observe(0, true, true, false);
+        *p.recovery.lock().unwrap() = Some(recovery);
+        fs::write(
+            &p.session_status,
+            owned_json(r#"{"streaming":false,"firstFrame":false,"retryEligible":true,"routeRetryEligible":true,"phase":"interrupted","error":"old failure"}"#, pid + 1),
+        ).unwrap();
+        let state = p.state().unwrap();
+        assert_eq!(p.recovery.lock().unwrap().as_ref().unwrap().policy.attempts, 0);
+        assert!(p.recovery.lock().unwrap().as_ref().unwrap().pending.is_none());
+        assert_ne!(state["phase"], "reconnecting");
+        stop_fixture(&p);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 pub struct NativePlatform {
@@ -1163,7 +1248,8 @@ impl NativePlatform {
             .as_mut()
             .is_some_and(|c| c.try_wait().ok().flatten().is_none());
         let current_pid = slot.as_ref().map(|child| child.id());
-        let owned_state = alive && value["processId"].as_u64() == current_pid.map(u64::from);
+        let pid_matches = current_pid.is_some_and(|pid| value["processId"].as_u64() == Some(u64::from(pid)));
+        let owned_state = alive && pid_matches;
         let owned_http = owned_state && !http_unavailable;
         let control_observation = json!({"request":control_trace,"port":self.port,"stateSource":state_source,
             "expectedPid":slot.as_ref().map(|child|child.id()),"childAlive":alive,
@@ -1205,7 +1291,20 @@ impl NativePlatform {
                 }
                 true
             });
+        let mut local_ended = false;
         if let Some(r) = recovery.as_mut() {
+            let local_disconnect = pid_matches && value["localDisconnect"] == true;
+            let retry_eligible = pid_matches && !local_disconnect && value["retryEligible"] == true;
+            let route_retry_eligible = pid_matches && !local_disconnect && value["routeRetryEligible"] == true;
+            let admission_busy = pid_matches && !local_disconnect && value["recoveryAdmissionBusy"] == true;
+            if local_disconnect {
+                r.timeout_requested = false;
+                value["retryEligible"] = json!(false);
+                value["routeRetryEligible"] = json!(false);
+                if !alive || released {
+                    local_ended = true;
+                }
+            }
             let connected = owned_state && value["phase"] == "connected" && value["streaming"] == true
                 && value["routeFatal"] != true && value["transportReleased"] != true
                 && value["error"].as_str().is_none_or(str::is_empty) && !r.timeout_requested;
@@ -1244,6 +1343,7 @@ impl NativePlatform {
                 }
             }
             if !terminal
+                && !local_disconnect
                 && r.pending.is_none()
                 && alive
                 && !rendered
@@ -1285,20 +1385,19 @@ impl NativePlatform {
                     released = false;
                 }
             }
-            if !terminal && r.pending.is_none() && !rendered && value["retryEligible"]==true
-                && value["recoveryAdmissionBusy"]==true
-                && current_pid.map(u64::from)==value["processId"].as_u64()
-                && current_pid.is_some()
+            if !terminal && !local_disconnect && r.pending.is_none() && !rendered && retry_eligible
+                && admission_busy
                 && r.policy.admission_busy(rhremote_core::now_ms(),r.attempt)
             {
                 let _=self.statistics.lock().unwrap().event("recovery_admission_wait",json!({"nativeAttempt":r.attempt,"waits":r.policy.admission_waits}));
             }
             if !terminal
+                && !local_disconnect
                 && r.pending.is_none()
                 && (!alive || released)
                 && !rendered
                 && !r.policy.prefer_session_retry()
-                && (value["routeRetryEligible"] == true || r.timeout_requested)
+                && (route_retry_eligible || r.timeout_requested)
             {
                 let failed = crate::recovery::FailedRoute {
                     route: r.current["route"].as_str().unwrap_or("").into(),
@@ -1320,12 +1419,12 @@ impl NativePlatform {
                     value["error"] = json!("媒体连接回退未成功，已达到本轮尝试上限");
                 }
             }
-            if !terminal && r.pending.is_none() {
+            if !terminal && !local_disconnect && r.pending.is_none() {
                 match r.policy.observe(
                     rhremote_core::now_ms(),
                     alive && !released,
                     rendered,
-                    value["retryEligible"] == true,
+                    retry_eligible,
                 ) {
                     crate::recovery::Decision::Launch => {
                         r.args["recoveryAttempt"] = json!(r.policy.attempts);
@@ -1360,9 +1459,10 @@ impl NativePlatform {
                 value["error"] = json!("");
             }
             if !terminal
+                && !local_disconnect
                 && alive
                 && !rendered
-                && (value["routeRetryEligible"] == true || r.timeout_requested)
+                && (route_retry_eligible || r.timeout_requested)
             {
                 value["phase"] = json!("reconnecting");
                 value["error"] = json!("");
@@ -1373,7 +1473,7 @@ impl NativePlatform {
             value["routeFailures"] = json!(r.routes.failed);
             value["nativeAttempt"] = json!(r.attempt);
         }
-        if terminal {
+        if terminal || local_ended {
             if let Some(mut r) = recovery.take() {
                 r.cancel.store(true, Ordering::SeqCst);
                 if let Some(job) = r.pending.take() {
@@ -1385,6 +1485,10 @@ impl NativePlatform {
             self.retire_child(&mut slot, released);
             alive = false;
             value["streaming"] = json!(false);
+            if local_ended && !terminal {
+                value["phase"] = json!("disconnected");
+                value["error"] = json!("");
+            }
             let _ = fs::write(&self.session_status, value.to_string());
         }
         if let Some(child) = slot.as_ref() {

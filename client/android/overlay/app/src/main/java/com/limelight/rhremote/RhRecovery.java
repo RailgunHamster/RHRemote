@@ -273,7 +273,7 @@ public final class RhRecovery extends RhCancellation implements RhActions.Target
             cleanupPending=false;release();
         }));}catch(RuntimeException|LinkageError e){error="新会话清理失败，请重新启动 RHRemote";}
     }
-    public void background(){
+    public synchronized void background(){
         closeFeedback();
         RhAdmission entering=initialAdmission;
         if(entering!=null&&RhActions.ownsAdmission(entering)){entering.gameReady(this);entering.cancel();return;}

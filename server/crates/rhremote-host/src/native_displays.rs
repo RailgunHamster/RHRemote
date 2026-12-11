@@ -131,6 +131,33 @@ fn real_active_physicals(displays: &[Display]) -> Vec<Display> {
         .collect()
 }
 
+fn is_virtual_hardware(adapter_hw: &str, monitor_path: &str, monitor_name: &str) -> bool {
+    let hw = adapter_hw.to_ascii_lowercase();
+    let path = monitor_path.to_ascii_lowercase();
+    let name = monitor_name.to_ascii_lowercase();
+    [
+        "sudovda",
+        "sudomaker",
+        "parsec",
+        "iddsample",
+        "virtualdisplay",
+        "usbmmidd",
+        "vmbus\\{da0a7802-e377-4aac-8e77-0558eb1073f8}",
+        "hyperv",
+        "rdpidd",
+        "basicdisplay",
+        "vmware",
+        "vboxvideo",
+        "qxl",
+        "virtio",
+    ]
+    .iter()
+    .any(|v| hw.contains(v))
+        || ["msh062e", "hypervmonitor", "remote_monitor"]
+            .iter()
+            .any(|v| path.contains(v) || name.contains(v))
+}
+
 fn query(owned: &OwnedSpec) -> Result<Vec<Display>, String> {
     unsafe {
         for _ in 0..3 {
@@ -214,16 +241,9 @@ fn query(owned: &OwnedSpec) -> Result<Vec<Display>, String> {
                         .to_ascii_lowercase()
                         .contains(&owned.device_id_lower);
                 let is_owned = if owned.target.is_some() { target_match } else { path_match };
+                let friendly_name = string(&target.monitorFriendlyDeviceName);
                 let hardware = hardware_id(&string(&adapter.adapterDevicePath));
-                let driver_virtual = [
-                    "sudovda",
-                    "sudomaker",
-                    "parsec",
-                    "iddsample",
-                    "virtualdisplay",
-                ]
-                .iter()
-                .any(|v| hardware.contains(v));
+                let driver_virtual = is_virtual_hardware(&hardware, &id, &friendly_name);
                 let is_virtual = is_owned || driver_virtual;
                 let available = target_usable(
                     path.targetInfo.targetAvailable.as_bool(),
@@ -233,7 +253,7 @@ fn query(owned: &OwnedSpec) -> Result<Vec<Display>, String> {
                 );
                 result.push(Display {
                     id,
-                    name: string(&target.monitorFriendlyDeviceName),
+                    name: friendly_name,
                     gdi: string(&source.viewGdiDeviceName),
                     available,
                     is_virtual,
@@ -262,6 +282,7 @@ fn select<'a>(
     id: &str,
     width: u32,
     height: u32,
+    allow_mismatched_physical: bool,
 ) -> Option<&'a Display> {
     if mode == "physical" {
         return displays.iter().find(|d| d.available && d.id == id);
@@ -269,11 +290,24 @@ fn select<'a>(
     if mode == "auto" {
         if let Some(display) = displays
             .iter()
-            .filter(|d| d.available && !d.is_virtual)
+            .filter(|d| d.available && !d.is_virtual && d.width == width && d.height == height)
             .min_by_key(|d| (!d.primary, d.capture_index))
         {
             return Some(display);
         }
+        if let Some(display) = displays
+            .iter()
+            .find(|d| d.available && d.owned && d.width == width && d.height == height)
+        {
+            return Some(display);
+        }
+        if allow_mismatched_physical {
+            return displays
+                .iter()
+                .filter(|d| d.available && !d.is_virtual)
+                .min_by_key(|d| (!d.primary, d.capture_index));
+        }
+        return None;
     }
     displays
         .iter()
@@ -498,9 +532,13 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
     let query_ms = started.elapsed().as_secs_f64() * 1000.0;
     let req_width = request["width"].as_u64().unwrap_or(0) as u32;
     let req_height = request["height"].as_u64().unwrap_or(0) as u32;
+    let allow_mismatched_physical = request["allowMismatchedPhysical"] == true;
+    let has_matching_physical = before
+        .iter()
+        .any(|d| d.available && !d.is_virtual && d.width == req_width && d.height == req_height);
 
     if mode == "virtual"
-        || (mode == "auto" && !before.iter().any(|d| d.available && !d.is_virtual))
+        || (mode == "auto" && !has_matching_physical && !allow_mismatched_physical)
     {
         let has_matching_owned = before.iter().any(|d| {
             d.available && d.owned && d.width == req_width && d.height == req_height
@@ -536,6 +574,7 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
             request["displayId"].as_str().unwrap_or(""),
             req_width,
             req_height,
+            allow_mismatched_physical,
         )
     };
     if mode != "list" && selected.is_none() {
@@ -552,9 +591,12 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
             "beforePhysicals": real_active_physicals(&raw)
         })));
     }
+    let remove_stale_owned = mode == "auto"
+        && selected.is_some_and(|d| !d.is_virtual)
+        && displays.iter().any(|d| d.owned);
     let initial_index = initial_capture_index(root)?;
     Ok(Some(
-        json!({"ok":true,"schema":"rhremote.displays/v1","displays":displays,"selected":selected,"created":false,"captureDiagnostics":capture["diagnostics"],"inputDesktop":desktop,"initialCaptureIndex":initial_index,"timings":{"path":"native","queryMs":query_ms,"captureMs":capture_ms,"captureBreakdown":capture["timings"],"nativeMs":started.elapsed().as_secs_f64()*1000.0}}),
+        json!({"ok":true,"schema":"rhremote.displays/v1","displays":displays,"selected":selected,"created":false,"removeStaleOwned":remove_stale_owned,"captureDiagnostics":capture["diagnostics"],"inputDesktop":desktop,"initialCaptureIndex":initial_index,"timings":{"path":"native","queryMs":query_ms,"captureMs":capture_ms,"captureBreakdown":capture["timings"],"nativeMs":started.elapsed().as_secs_f64()*1000.0}}),
     ))
 }
 
@@ -576,18 +618,28 @@ mod tests {
         }
     }
     #[test]
-    fn auto_prefers_available_physical_primary_then_capture_order() {
-        let mut d = vec![
-            display("virtual", 1, true, true, true),
-            display("physical2", 3, false, false, true),
-            display("physical1", 2, true, false, true),
-        ];
-        assert_eq!(select(&d, "auto", "", 1920, 1080).unwrap().id, "physical1");
+    fn auto_prefers_matching_physical_then_matching_virtual_and_falls_back_only_when_allowed() {
+        let mut phys1 = display("physical1", 2, true, false, true);
+        phys1.is_virtual = false;
+        phys1.driver_virtual = false;
+        phys1.width = 1920;
+        phys1.height = 1080;
+        let mut phys2 = display("physical2", 3, false, false, true);
+        phys2.is_virtual = false;
+        phys2.driver_virtual = false;
+        phys2.width = 1920;
+        phys2.height = 1080;
+        let virt = display("virtual", 1, false, true, true);
+        let mut d = vec![virt, phys2, phys1];
+        assert_eq!(select(&d, "auto", "", 1920, 1080, false).unwrap().id, "physical1");
         d[2].available = false;
-        assert_eq!(select(&d, "auto", "", 1920, 1080).unwrap().id, "physical2");
+        assert_eq!(select(&d, "auto", "", 1920, 1080, false).unwrap().id, "physical2");
+        assert!(select(&d, "auto", "", 3840, 2160, false).is_none());
+        assert_eq!(select(&d, "auto", "", 3840, 2160, true).unwrap().id, "physical2");
+        assert_eq!(select(&d, "auto", "", 2520, 1680, false).unwrap().id, "virtual");
         d[1].available = false;
-        assert!(select(&d, "auto", "", 1920, 1080).is_none());
-        assert_eq!(select(&d, "auto", "", 2520, 1680).unwrap().id, "virtual");
+        assert!(select(&d, "auto", "", 1920, 1080, false).is_none());
+        assert_eq!(select(&d, "auto", "", 2520, 1680, false).unwrap().id, "virtual");
     }
     #[test]
     fn explicit_selection_never_substitutes_a_different_display() {
@@ -597,12 +649,30 @@ mod tests {
             display("removed", 3, false, false, false),
         ];
         assert_eq!(
-            select(&d, "physical", "virtual", 1920, 1080).unwrap().id,
+            select(&d, "physical", "virtual", 1920, 1080, false).unwrap().id,
             "virtual"
         );
-        assert!(select(&d, "physical", "removed", 1920, 1080).is_none());
-        assert!(select(&d, "virtual", "", 1920, 1080).is_none());
-        assert_eq!(select(&d, "virtual", "", 2520, 1680).unwrap().id, "virtual");
+        assert!(select(&d, "physical", "removed", 1920, 1080, false).is_none());
+        assert!(select(&d, "virtual", "", 1920, 1080, false).is_none());
+        assert_eq!(select(&d, "virtual", "", 2520, 1680, false).unwrap().id, "virtual");
+    }
+    #[test]
+    fn vm_and_remote_adapters_classify_as_virtual_and_exclude_from_physicals() {
+        assert!(is_virtual_hardware(
+            r"vmbus\{da0a7802-e377-4aac-8e77-0558eb1073f8}",
+            r"\\?\DISPLAY#MSH062E#6&1a097cd8&0&UID5527112",
+            "Generic Monitor (HyperVMonitor)",
+        ));
+        assert!(is_virtual_hardware("rdpidd_indirectdisplay", r"\\?\DISPLAY#Remote_Monitor", "Generic Monitor"));
+        assert!(is_virtual_hardware("usbmmidd", "", "USB Mobile Monitor Virtual Display"));
+        assert!(is_virtual_hardware(r"root\sudomaker\sudovda", r"\\?\DISPLAY#SMKD1CE", "Generic Monitor (RHRemote)"));
+        assert!(!is_virtual_hardware(r"pci\ven_10de&dev_2684", r"\\?\DISPLAY#AUS32AC#5&2167997e", "Generic Monitor (XG32UQ)"));
+
+        let mut hyperv = display("hyperv", 1, true, false, true);
+        hyperv.is_virtual = is_virtual_hardware("", r"\\?\DISPLAY#MSH062E#1", "Generic Monitor (HyperVMonitor)");
+        hyperv.driver_virtual = hyperv.is_virtual;
+        assert!(hyperv.is_virtual);
+        assert!(real_active_physicals(&[hyperv]).is_empty());
     }
     #[test]
     fn ghost_and_forced_availability_physical_monitors_are_ineligible_for_auto() {
@@ -632,10 +702,10 @@ mod tests {
         let owned_virtual = display("owned-virtual", 2, false, true, true);
         let displays = vec![ghost_physical, owned_virtual];
         assert_eq!(
-            select(&displays, "auto", "", 2520, 1680).unwrap().id,
+            select(&displays, "auto", "", 2520, 1680, false).unwrap().id,
             "owned-virtual"
         );
-        assert!(select(&displays, "auto", "", 1920, 1080).is_none());
+        assert!(select(&displays, "auto", "", 1920, 1080, false).is_none());
     }
     #[test]
     fn owned_spec_ignores_legacy_amyuni_records_and_matches_sudovda_target() {

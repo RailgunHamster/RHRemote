@@ -54,6 +54,7 @@ def patch(root):
         ('        com.limelight.rhremote.RhStatistics.event("connection_ready");', '        com.limelight.rhremote.RhStatistics.event("connection_ready");\n        if(rhRecovery!=null)rhRecovery.connected();'),
         ("            attemptedConnection = true;", "            attemptedConnection = true;\n            connecting = true;"),
         ("        super.onStop();", "        super.onStop();\n        if(rhRecovery!=null)rhRecovery.background();"),
+        ("        if (isFinishing()) {", "        if (isFinishing()) {\n            if(rhRecovery!=null)rhRecovery.background();"),
         ("                    conn.stop();", """                    try{
                         try(com.limelight.rhremote.RhStatistics.Scope scope=new com.limelight.rhremote.RhStatistics.Scope("native_client_stop")){conn.stop();rhNativeStopped=true;}
                         try(com.limelight.rhremote.RhStatistics.Scope scope=new com.limelight.rhremote.RhStatistics.Scope("native_starter_join")){rhCleanupComplete=conn.rhAwaitStopped(com.limelight.rhremote.RhLaunchAttempt.CLEANUP_TIMEOUT_MS);}

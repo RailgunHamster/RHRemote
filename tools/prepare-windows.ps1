@@ -1,4 +1,4 @@
-param([string]$SourceDir='D:\RHRemoteTools\moonlight-qt-v6.1-source')
+﻿param([string]$SourceDir='D:\RHRemoteTools\moonlight-qt-v6.1-source')
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 if((& git -C $SourceDir rev-parse HEAD).Trim() -ne 'f786e94c7b2f943e24e65d7d74deb539b827fc84'){throw 'Unexpected Windows upstream revision.'}
@@ -450,7 +450,19 @@ bool Session::populateDecoderProperties(SDL_Window* window)
         switch (event.type) {
 '@
     $s=Replace-Once $s '        case SDL_QUIT:' '        case SDL_QUIT:
-            if(!RhRuntime::get().retryEligible.load()&&!RhRuntime::get().routeRetryEligible.load())RhRuntime::get().localDisconnect=true;'
+            if(!RhRuntime::get().retryEligible.load()&&!RhRuntime::get().routeRetryEligible.load()){RhRuntime::get().localDisconnect=true;LiInterruptConnection();}'
+    $s=Replace-Once $s @'
+            case SDL_WINDOWEVENT_LEAVE:
+                m_InputHandler->notifyMouseLeave();
+                break;
+'@ @'
+            case SDL_WINDOWEVENT_LEAVE:
+                m_InputHandler->notifyMouseLeave();
+                break;
+            case SDL_WINDOWEVENT_CLOSE:
+                if(!RhRuntime::get().retryEligible.load()&&!RhRuntime::get().routeRetryEligible.load()){RhRuntime::get().localDisconnect=true;LiInterruptConnection();}
+                break;
+'@
     $s=Replace-Once $s '    m_InputHandler->setWindow(m_Window);' @'
 #ifdef Q_OS_WIN32
     {SDL_SysWMinfo info{};SDL_VERSION(&info.version);if(SDL_GetWindowWMInfo(m_Window,&info)&&info.subsystem==SDL_SYSWM_WINDOWS)RhRuntime::get().streamWindow=quintptr(info.info.win.window);}
