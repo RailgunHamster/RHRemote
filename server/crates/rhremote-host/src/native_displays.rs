@@ -213,7 +213,7 @@ fn query(owned: &OwnedSpec) -> Result<Vec<Display>, String> {
                         .replace('#', "\\")
                         .to_ascii_lowercase()
                         .contains(&owned.device_id_lower);
-                let is_owned = target_match || path_match;
+                let is_owned = if owned.target.is_some() { target_match } else { path_match };
                 let hardware = hardware_id(&string(&adapter.adapterDevicePath));
                 let driver_virtual = [
                     "sudovda",
@@ -505,10 +505,11 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
         let has_matching_owned = before.iter().any(|d| {
             d.available && d.owned && d.width == req_width && d.height == req_height
         });
-        if !has_matching_owned {
+        if !has_matching_owned || owned_spec.target.is_none() {
             return Ok(Some(json!({
                 "ok": true,
                 "needsSudoVda": true,
+                "hasOwnedDisplay": before.iter().any(|d| d.owned),
                 "beforePhysicals": real_active_physicals(&before)
             })));
         }
@@ -547,6 +548,7 @@ pub fn prepare(request: &Value, root: &Path) -> Result<Option<Value>, String> {
         return Ok(Some(json!({
             "ok": true,
             "needsSudoVda": true,
+            "hasOwnedDisplay": raw.iter().any(|d| d.owned),
             "beforePhysicals": real_active_physicals(&raw)
         })));
     }

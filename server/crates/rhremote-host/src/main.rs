@@ -6,6 +6,8 @@ mod transport;
 mod updates;
 #[cfg(windows)]
 mod console;
+#[cfg(windows)]
+mod display_idle;
 mod displays;
 #[cfg(target_os="linux")]
 mod displays_linux;
@@ -76,6 +78,7 @@ fn handle(
     helper: PathBuf,
     clients: Arc<auth::SunshineClients>,
     network: Arc<network::Probe>,
+    #[cfg(windows)] sunshine_port: Option<u16>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let peer=socket.peer_addr()?.ip();
     socket.set_nonblocking(false)?;
@@ -166,6 +169,13 @@ fn handle(
             let request: displays::Prepare = serde_json::from_slice(&body)?;
             request.validate()?;
             let _guard = gate.lock().unwrap();
+            #[cfg(windows)]
+            {
+                let leaf = &stream.conn.peer_certificates().ok_or("Missing paired identity")?[0];
+                let peer_id = ring::digest::digest(&ring::digest::SHA256, leaf.as_ref());
+                displays::run_for_peer(&helper, serde_json::to_value(request)?, sunshine_port, peer_id.as_ref())
+            }
+            #[cfg(not(windows))]
             displays::run(&helper, serde_json::to_value(request)?)
         }
         _ => Err("Unsupported endpoint".into()),
@@ -185,6 +195,8 @@ fn run_with_ready(on_ready: impl FnOnce()) -> Result<(), Box<dyn std::error::Err
     #[cfg(target_os="linux")]
     let mut engine=supervisor_unix::Supervisor::start(&options)?;
     let config = options.config;
+    #[cfg(windows)]
+    let sunshine_port = options.unified.then(|| updates::windows::port(&config)).transpose()?;
     let helper = displays::install_helpers()?;
     let clients = Arc::new(auth::SunshineClients::new(
         config.join("sunshine_state.json"),
@@ -220,6 +232,13 @@ fn run_with_ready(on_ready: impl FnOnce()) -> Result<(), Box<dyn std::error::Err
             Err(error) => { supervisor::log("update_start_error", error); None }
         }
     } else { None };
+    #[cfg(windows)]
+    let _idle_monitor = if options.unified {
+        match display_idle::Monitor::start(&config, gate.clone()) {
+            Ok(monitor) => Some(monitor),
+            Err(error) => { supervisor::log("virtual_display_idle_start_error", error); None }
+        }
+    } else { None };
     loop {
         #[cfg(target_os="linux")]
         {if engine.stopping(){break;}engine.check()?;}
@@ -248,7 +267,7 @@ fn run_with_ready(on_ready: impl FnOnce()) -> Result<(), Box<dyn std::error::Err
         let network = network.clone();
         #[cfg(target_os="linux")] let error_root=config.join("rhremote-state");
         std::thread::spawn(move || {
-            if let Err(error) = handle(socket, tls, gate, helper, clients, network) {
+            if let Err(error) = handle(socket, tls, gate, helper, clients, network, #[cfg(windows)] sunshine_port) {
                 use std::io::Write;
                 #[cfg(not(target_os="linux"))]
                 let root = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default())

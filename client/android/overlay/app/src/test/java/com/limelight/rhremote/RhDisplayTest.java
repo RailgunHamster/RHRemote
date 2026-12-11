@@ -28,6 +28,22 @@ public class RhDisplayTest {
         display.prepare();display.select("physical-screen",false);display.applyInitial(); // Already on the initial screen: no JNI key injection.
         assertEquals("physical-screen",display.state().getJSONObject("selected").getString("id"));
     }
+    @Test public void virtualPrepareReadsCurrentScreenAgainAfterRotation()throws Exception{
+        android.graphics.Point pixels=new android.graphics.Point(3840,2160);
+        RhDisplay display=new RhDisplay(profile(),(path,body)->{
+            assertEquals(pixels.x,body.getInt("width"));
+            assertEquals(pixels.y,body.getInt("height"));
+            return RhActions.obj("result",RhActions.obj("selected",RhActions.obj("virtual",true,"width",pixels.x,"height",pixels.y)));
+        },()->pixels);
+        display.prepare();
+        pixels.set(2160,3840);
+        display.select("virtual",false);
+    }
+    @Test public void wrongSizeVirtualInAutoModeCannotFallBackToIt()throws Exception{
+        RhDisplay display=new RhDisplay(profile(),(path,body)->RhActions.obj("result",RhActions.obj("selected",
+            RhActions.obj("virtual",true,"width",1920,"height",1080))),()->new android.graphics.Point(3840,2160));
+        try{display.prepare();fail("Mismatched virtual screen accepted");}catch(IOException expected){assertTrue(expected.getMessage().contains("分辨率"));}
+    }
     @Test public void refreshKeepsSelectionWithItsFreshCaptureIndex()throws Exception{
         RhDisplay display=new RhDisplay(profile(),(path,body)->path.equals("/v1/displays")
             ? RhActions.obj("result",RhActions.obj("displays",new JSONArray().put(RhActions.obj("id","physical","captureIndex",2,"available",true))))

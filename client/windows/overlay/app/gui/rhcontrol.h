@@ -23,6 +23,7 @@
 #include <SDL_events.h>
 #include <QFile>
 #include "rhhost.h"
+#include "rhpreparation.h"
 #include "rhkeys.h"
 #include "rhstatistics.h"
 #include "rhparentlifetime.h"
@@ -295,7 +296,7 @@ class RhControl : public QObject {
             QString address;QSslCertificate cert;{QMutexLocker lock(&r.mutex);address=r.hostAddress;cert=r.hostCert;}
             QJsonObject request;QString endpoint="/v1/displays";
             if(path=="/v1/display") {const auto id=body["displayId"].toString();if(id.isEmpty()||id.size()>512){status=400;return {{"ok",false},{"error","displayId required"}};}endpoint="/v1/display/prepare";request={{"mode",id=="auto"?"auto":id=="virtual"?"virtual":"physical"},{"displayId",id=="auto"||id=="virtual"?"":id},{"width",profile["width"]},{"height",profile["height"]}};}
-            auto result=RhHost::request(address,cert,endpoint,request);if(!result["ok"].toBool()){status=409;return result;}
+            auto result=path=="/v1/display"?RhPreparation::request(address,cert,request):RhHost::request(address,cert,endpoint,request);if(!result["ok"].toBool()){status=409;return result;}
             auto data=result["result"].toObject();{QMutexLocker lock(&r.mutex);r.displays=data["displays"].toArray();r.displayError.clear();}
             if(path=="/v1/display"){auto selected=data["selected"].toObject();auto input=RhKeys::display(selected["captureIndex"].toInt());if(!input["ok"].toBool()){status=409;return input;}{QMutexLocker lock(&r.mutex);r.selectedDisplay=selected;}data["accepted"]=true;}
             return {{"ok",true},{"result",data}};

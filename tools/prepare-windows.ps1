@@ -418,7 +418,7 @@ bool Session::populateDecoderProperties(SDL_Window* window)
             if(reply["ok"].toBool()){auto data=reply["result"].toObject();r.displays=data["displays"].toArray();r.selectedDisplay=data["selected"].toObject();int index=r.selectedDisplay["captureIndex"].toInt();r.initialDisplay=index==data["initialCaptureIndex"].toInt()?0:index;r.displayError.clear();}
             else{r.displayError=reply["error"].toString();}
         }
-        if(!reply["ok"].toBool()&&(displayMode!="auto"||!qgetenv("RHREMOTE_RESUME_SELECTION").isEmpty())){const auto error=reply["error"].toString();RhRuntime::status("error",error);emit displayLaunchError(error);return false;}
+        if(!reply["ok"].toBool()&&(reply["sizeError"].toBool()||displayMode!="auto"||!qgetenv("RHREMOTE_RESUME_SELECTION").isEmpty())){const auto error=reply["error"].toString();RhRuntime::status("error",error);emit displayLaunchError(error);return false;}
     }
     QString rtspSessionUrl;
 '@

@@ -164,6 +164,9 @@ struct Idle {
     quiet: u64,
 }
 fn idle(xml: &str, held: bool) -> Result<Idle, String> {
+    quiet_streams(xml, held, Duration::from_secs(120))
+}
+fn quiet_streams(xml: &str, held: bool, minimum: Duration) -> Result<Idle, String> {
     for (name, value) in [
         ("RHUpdateCoordinated", "1"),
         ("RHUpdateHeld", if held { "1" } else { "0" }),
@@ -178,7 +181,7 @@ fn idle(xml: &str, held: bool) -> Result<Idle, String> {
     let quiet = field(xml, "RHUpdateQuietMs")
         .and_then(|v| v.parse::<u64>().ok())
         .ok_or("Update coordination unavailable")?;
-    if quiet < 120_000 {
+    if Duration::from_millis(quiet) < minimum {
         return Err("Waiting for the recent connection handshake to retire".into());
     }
     let uuid = field(xml, "uniqueid")
@@ -210,7 +213,7 @@ fn info(port: u16) -> Result<String, String> {
     }
     Ok(value)
 }
-fn port(config: &Path) -> Result<u16, String> {
+pub(crate) fn port(config: &Path) -> Result<u16, String> {
     let conf = fs::read_to_string(config.join("sunshine.conf")).unwrap_or_default();
     for line in conf.lines() {
         if let Some((key, value)) = line.split_once('=') {
@@ -379,10 +382,49 @@ fn health(
     }
 }
 fn hold(directory: &Path, id: &str) -> Result<(), String> {
+    hold_for(directory, id, 600)
+}
+fn hold_for(directory: &Path, id: &str, seconds: u64) -> Result<(), String> {
     write(
         &directory.join("hold.json"),
-        &json!({"schema":"rhremote.update-hold/v1","transactionId":id,"expiresAt":now()+600}),
+        &json!({"schema":"rhremote.update-hold/v1","transactionId":id,"expiresAt":now()+seconds}),
     )
+}
+/// The quiet duration is measured by Sunshine, including launches between two polls.
+pub(crate) fn stream_quiet_time(port: u16) -> Result<Duration, String> {
+    let state = quiet_streams(&info(port)?, false, Duration::ZERO)?;
+    Ok(Duration::from_millis(state.quiet))
+}
+
+/// Serialize unplug with the updater and with Sunshine's existing launch admission gate.
+pub(crate) fn with_idle_streams<T>(
+    directory: &Path,
+    port: u16,
+    minimum: Duration,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    with_idle_snapshots(directory, minimum, || info(port), action)
+}
+fn with_idle_snapshots<T>(
+    directory: &Path,
+    minimum: Duration,
+    snapshot: impl Fn() -> Result<String, String>,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = lock(directory)?;
+    let before = quiet_streams(&snapshot()?, false, minimum)?;
+    let id = tx::nonce()?;
+    hold_for(directory, &id, 15)?;
+    let result = (|| {
+        let after = quiet_streams(&snapshot()?, true, minimum)?;
+        if before.uuid != after.uuid {
+            return Err("Sunshine restarted before virtual display cleanup".into());
+        }
+        action()
+    })();
+    let released = release_hold(directory, &id);
+    released?;
+    result
 }
 fn release_hold(directory: &Path, id: &str) -> Result<(), String> {
     let path = directory.join("hold.json");
@@ -874,6 +916,36 @@ pub fn start_manager(install: PathBuf, config: PathBuf) -> Result<Manager, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_unplug_requires_an_acknowledged_hold_and_releases_it_on_failure() {
+        let directory = std::env::temp_dir().join(format!("rhremote-idle-{}", tx::nonce().unwrap()));
+        fs::create_dir(&directory).unwrap();
+        let hold = directory.join("hold.json");
+        let minimum = Duration::from_secs(300);
+        for (sessions, pending, acknowledge, driver_ok) in [
+            (2, 0, true, true), (0, 1, true, true), (0, 0, false, true),
+            (0, 0, true, false), (0, 0, true, true),
+        ] {
+            let mut called = false;
+            let result = with_idle_snapshots(&directory, minimum, || {
+                let held = hold.exists();
+                let count = if held { sessions } else { 0 };
+                let launch = if held { pending } else { 0 };
+                let observed = u8::from(held && acknowledge);
+                Ok(format!("<uniqueid>test</uniqueid><RHUpdateCoordinated>1</RHUpdateCoordinated><RHUpdateHeld>{observed}</RHUpdateHeld><RHUpdatePreparing>0</RHUpdatePreparing><RHUpdateLaunchPending>{launch}</RHUpdateLaunchPending><RHUpdateSessions>{count}</RHUpdateSessions><RHUpdateQuietMs>300000</RHUpdateQuietMs>"))
+            }, || {
+                assert!(hold.is_file());
+                called = true;
+                if driver_ok { Ok(()) } else { Err("driver busy".into()) }
+            });
+            assert_eq!(called, sessions == 0 && pending == 0 && acknowledge);
+            assert_eq!(result.is_ok(), called && driver_ok);
+            assert!(!hold.exists());
+        }
+        fs::remove_file(directory.join("transaction.lock")).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
     #[test]
     fn live_and_inflight_connections_or_recent_handshakes_never_count_as_idle() {
         let good = "<root><uniqueid>host</uniqueid><RHUpdateCoordinated>1</RHUpdateCoordinated><RHUpdateHeld>0</RHUpdateHeld><RHUpdatePreparing>0</RHUpdatePreparing><RHUpdateSessions>0</RHUpdateSessions><RHUpdateLaunchPending>0</RHUpdateLaunchPending><RHUpdateQuietMs>120000</RHUpdateQuietMs></root>";

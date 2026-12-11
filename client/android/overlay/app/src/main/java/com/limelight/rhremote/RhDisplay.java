@@ -1,20 +1,36 @@
 package com.limelight.rhremote;
 import android.content.Context;
+import android.graphics.Point;
+import android.view.Display;
+import android.view.WindowManager;
 import org.json.*;
 import java.io.IOException;
 
 public final class RhDisplay {
     interface Request { JSONObject call(String path,JSONObject body)throws Exception; }
+    interface ScreenSize { Point pixels(); }
+    private final ScreenSize screen;
     private final Request request;private final RhProfile profile;
     private volatile JSONObject data=RhActions.obj();private volatile String error="";
     private volatile boolean initialBeforeCapture;private String requestedInitialSource="";
     private JSONObject window;
     public void setWindow(JSONObject selected)throws IOException{RhWindows.resolution(selected,profile.width,profile.height);window=selected;}
     public boolean isWindow(){return window!=null;}
-    public RhDisplay(Context context,String host,byte[] cert,RhProfile profile){this(profile,(path,body)->RhHost.request(context.getApplicationContext(),host,cert,path,body));}
-    RhDisplay(RhProfile profile,Request request){this.profile=profile;this.request=request;}
+    public RhDisplay(Context context,String host,byte[] cert,RhProfile profile){
+        this(profile,(path,body)->RhHost.request(context.getApplicationContext(),host,cert,path,body),()->{
+            Display display=((WindowManager)context.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
+            Display.Mode mode=display.getMode();
+            Point oriented=new Point();
+            display.getRealSize(oriented);
+            int shortSide=Math.min(mode.getPhysicalWidth(),mode.getPhysicalHeight());
+            int longSide=Math.max(mode.getPhysicalWidth(),mode.getPhysicalHeight());
+            return oriented.x>=oriented.y?new Point(longSide,shortSide):new Point(shortSide,longSide);
+        });
+    }
+    RhDisplay(RhProfile profile,Request request){this(profile,request,()->new Point(profile.width,profile.height));}
+    RhDisplay(RhProfile profile,Request request,ScreenSize screen){this.profile=profile;this.request=request;this.screen=screen;}
     public JSONObject state(){return RhActions.obj("displays",data.optJSONArray("displays")==null?new JSONArray():data.optJSONArray("displays"),"selected",data.optJSONObject("selected"),"error",error);}
-    public void prepare()throws IOException {data=RhActions.obj();initialBeforeCapture=false;requestedInitialSource="";if(window!=null){data=RhActions.obj("selected",RhActions.obj("kind","window","id",window.optString("id"),"title",window.optString("title"),"width",window.optInt("width"),"height",window.optInt("height")),"displays",new JSONArray());return;}try(RhStatistics.Scope scope=new RhStatistics.Scope("remote_display_prepare")){select(profile.displayMode,false);}catch(Exception e){error=e.getMessage()==null?"主机屏幕组件不可用":e.getMessage();if(!profile.displayMode.equals("auto"))throw new IOException(error,e);}}
+    public void prepare()throws IOException {data=RhActions.obj();initialBeforeCapture=false;requestedInitialSource="";if(window!=null){data=RhActions.obj("selected",RhActions.obj("kind","window","id",window.optString("id"),"title",window.optString("title"),"width",window.optInt("width"),"height",window.optInt("height")),"displays",new JSONArray());return;}try(RhStatistics.Scope scope=new RhStatistics.Scope("remote_display_prepare")){select(profile.displayMode,false);}catch(Exception e){error=e.getMessage()==null?"主机屏幕组件不可用":e.getMessage();if(e instanceof WrongVirtualSize || !profile.displayMode.equals("auto"))throw new IOException(error,e);}}
     public JSONObject refresh()throws Exception {try{
         if(window!=null)throw new IOException("当前为窗口串流；请断开后选择其他窗口或桌面");
         JSONObject previous=data.optJSONObject("selected"),next=request.call("/v1/displays",null).getJSONObject("result");
@@ -30,7 +46,16 @@ public final class RhDisplay {
         if(window!=null)throw new IOException("窗口串流不能切换为桌面；请先断开");
         if(id==null||id.isEmpty()||id.length()>512)throw new IllegalArgumentException("displayId required");
         String mode=id.equals("auto")?"auto":id.equals("virtual")?"virtual":"physical";
-        return request.call("/v1/display/prepare",RhActions.obj("mode",mode,"displayId",mode.equals("physical")?id:"","width",profile.width,"height",profile.height)).getJSONObject("result");
+        Point size=mode.equals("physical")?new Point(profile.width,profile.height):screen.pixels();
+        JSONObject result=request.call("/v1/display/prepare",RhActions.obj("mode",mode,"displayId",mode.equals("physical")?id:"","width",size.x,"height",size.y)).getJSONObject("result");
+        JSONObject selected=result.optJSONObject("selected");
+        if(selected!=null && selected.optBoolean("virtual") &&
+                (selected.optInt("width")!=size.x || selected.optInt("height")!=size.y))
+            throw new WrongVirtualSize();
+        return result;
+    }
+    private static final class WrongVirtualSize extends IOException {
+        WrongVirtualSize(){super("主机虚拟屏的分辨率与客户端屏幕不一致");}
     }
     void commitSelection(JSONObject result,boolean send)throws Exception {
         if(send)apply(result.optJSONObject("selected"));data=result;error="";

@@ -13,7 +13,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
@@ -128,10 +128,7 @@ pub struct VirtualTarget {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct OwnedVirtualDisplay {
-    guid: GUID,
-    width: u32,
-    height: u32,
-    refresh_rate: u32,
+    last_prepared: Instant,
     target: VirtualTarget,
 }
 
@@ -538,6 +535,7 @@ struct SudoVdaManager {
     device: Arc<Mutex<Option<DeviceHandle>>>,
     watchdog: Option<WatchdogThread>,
     active: Option<OwnedVirtualDisplay>,
+    pending_clients: Vec<(Vec<u8>, Instant)>,
 }
 
 impl SudoVdaManager {
@@ -546,6 +544,7 @@ impl SudoVdaManager {
             device: Arc::new(Mutex::new(None)),
             watchdog: None,
             active: None,
+            pending_clients: Vec::new(),
         }
     }
 
@@ -561,6 +560,7 @@ impl SudoVdaManager {
             *guard = None;
         }
         self.active = None;
+        self.pending_clients.clear();
     }
 
     fn ensure_connected(&mut self) -> Result<bool, String> {
@@ -650,50 +650,18 @@ impl SudoVdaManager {
         refresh_rate: u32,
     ) -> Result<EnsureResult, String> {
         let adapter_enabled = self.ensure_connected()?;
-        if let Some(current) = self.active
-            && current.width == width
-            && current.height == height
-            && current.refresh_rate == refresh_rate
-        {
-            return Ok(EnsureResult {
-                target: current.target,
-                created: false,
-                adapter_enabled,
-            });
+        // The display worker only requests creation when the live Windows mode or
+        // target is unusable. A matching cached request may refer to a detached screen.
+        if self.active.is_some() {
+            self.remove_owned_display()?;
+            self.pending_clients.clear();
+            std::thread::sleep(Duration::from_millis(150));
         }
 
         let guard = self.device.lock().map_err(|_| "SudoVDA device lock poisoned")?;
         let handle = guard
             .as_ref()
             .ok_or("SudoVDA driver handle unavailable")?;
-
-        if self.active.take().is_some() {
-            let _ = remove_virtual_display(handle);
-            drop(guard);
-            std::thread::sleep(Duration::from_millis(150));
-            let guard = self.device.lock().map_err(|_| "SudoVDA device lock poisoned")?;
-            let handle = guard
-                .as_ref()
-                .ok_or("SudoVDA driver handle unavailable")?;
-            let out = add_virtual_display(handle, width, height, refresh_rate)?;
-            let target = VirtualTarget {
-                adapter_luid_low: out.adapter_luid.LowPart,
-                adapter_luid_high: out.adapter_luid.HighPart,
-                target_id: out.target_id,
-            };
-            self.active = Some(OwnedVirtualDisplay {
-                guid: RHREMOTE_MONITOR_GUID,
-                width,
-                height,
-                refresh_rate,
-                target,
-            });
-            return Ok(EnsureResult {
-                target,
-                created: true,
-                adapter_enabled,
-            });
-        }
 
         let out = match add_virtual_display(handle, width, height, refresh_rate) {
             Ok(out) => out,
@@ -710,10 +678,7 @@ impl SudoVdaManager {
             target_id: out.target_id,
         };
         self.active = Some(OwnedVirtualDisplay {
-            guid: RHREMOTE_MONITOR_GUID,
-            width,
-            height,
-            refresh_rate,
+            last_prepared: Instant::now(),
             target,
         });
         Ok(EnsureResult {
@@ -723,18 +688,27 @@ impl SudoVdaManager {
         })
     }
 
-    fn remove_owned_display(&mut self) {
-        if let Ok(guard) = self.device.lock()
-            && let Some(handle) = guard.as_ref()
-        {
-            let _ = remove_virtual_display(handle);
+    fn remove_owned_display(&mut self) -> Result<(), String> {
+        if let Some(active) = self.active {
+            let guard = self.device.lock().map_err(|_| "SudoVDA device lock poisoned")?;
+            let handle = guard.as_ref().ok_or("SudoVDA driver handle unavailable")?;
+            remove_virtual_display(handle)?;
+            self.active = None;
+            if let Some(root) = std::env::var_os("ProgramData") {
+                let path = Path::new(&root).join("RHRemoteHost/owned-monitor.json");
+                let record = std::fs::read(&path).ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+                if record.is_some_and(|v| v["driver"] == "sudovda" && v["target_id"].as_u64() == Some(u64::from(active.target.target_id))) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
         }
-        self.active = None;
+        Ok(())
     }
 
     fn shutdown(&mut self) {
         self.stop_watchdog();
-        self.remove_owned_display();
+        let _ = self.remove_owned_display();
         self.close_device();
     }
 }
@@ -759,10 +733,37 @@ pub fn ensure_display(width: u32, height: u32, refresh_rate: u32) -> Result<Ensu
     guard.ensure_display(width, height, refresh_rate)
 }
 
-pub fn remove_owned_display() {
-    if let Ok(mut guard) = manager().lock() {
-        guard.remove_owned_display();
+// Cover the handoff from /display/prepare to Sunshine's launch admission.
+const LAUNCH_GRACE: Duration = Duration::from_secs(30);
+
+pub fn check_reservation(peer_id: &[u8]) -> Result<(), String> {
+    let guard = manager().lock().map_err(|_| "SudoVDA manager lock poisoned")?;
+    if guard.pending_clients.iter().any(|(peer, at)| peer != peer_id && at.elapsed() < LAUNCH_GRACE) {
+        return Err("Another client is preparing the virtual display".into());
     }
+    Ok(())
+}
+
+pub fn mark_prepared(peer_id: &[u8]) {
+    if let Ok(mut guard) = manager().lock()
+        && let Some(active) = guard.active.as_mut()
+    {
+        active.last_prepared = Instant::now();
+        let now = active.last_prepared;
+        guard.pending_clients.retain(|(peer, at)| peer != peer_id && now.duration_since(*at) < LAUNCH_GRACE);
+        guard.pending_clients.push((peer_id.to_vec(), now));
+    }
+}
+
+pub fn last_prepared() -> Option<Instant> {
+    manager().lock().ok()?.active.map(|display| display.last_prepared)
+}
+
+pub fn remove_owned_display() -> Result<(), String> {
+    let mut guard = manager().lock().map_err(|_| "SudoVDA manager lock poisoned")?;
+    guard.remove_owned_display()?;
+    guard.close_device();
+    Ok(())
 }
 
 pub fn shutdown() {

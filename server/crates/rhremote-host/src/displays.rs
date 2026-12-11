@@ -75,6 +75,11 @@ fn run_worker(root: &Path, request: &Value) -> Result<Value, String> {
 }
 #[cfg(not(target_os="linux"))]
 pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
+    run_for_peer(helper, request, None, &[])
+}
+
+#[cfg(not(target_os="linux"))]
+pub fn run_for_peer(helper: &Path, request: Value, sunshine_port: Option<u16>, peer_id: &[u8]) -> Result<Value, String> {
     let started = std::time::Instant::now();
     if !helper.exists() {
         return Err("主机显示组件未安装".into());
@@ -100,7 +105,17 @@ pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
             .ok_or("Invalid virtual display height")?;
-        let ensure = crate::sudovda::ensure_display(width, height, 60)?;
+        let replace = || crate::sudovda::ensure_display(width, height, 60);
+        let ensure = if let Some(port) = sunshine_port
+            && (crate::sudovda::active_target().is_some() || value["hasOwnedDisplay"] == true)
+        {
+            crate::sudovda::check_reservation(peer_id)?;
+            crate::updates::windows::with_idle_streams(
+                &crate::updates::windows::root()?, port, std::time::Duration::ZERO, replace,
+            )?
+        } else {
+            replace()?
+        };
         let verify_req = json!({
             "mode": "verify-sudovda",
             "width": width,
@@ -115,7 +130,7 @@ pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
             Ok(v) if v["ok"] != false => v,
             Ok(v) => {
                 if ensure.created {
-                    crate::sudovda::remove_owned_display();
+                    crate::sudovda::remove_owned_display()?;
                 }
                 return Err(v["error"]
                     .as_str()
@@ -124,7 +139,7 @@ pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
             }
             Err(e) => {
                 if ensure.created {
-                    crate::sudovda::remove_owned_display();
+                    crate::sudovda::remove_owned_display()?;
                 }
                 return Err(e);
             }
@@ -136,6 +151,10 @@ pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
             .unwrap_or("Display action failed")
             .into())
     } else {
+        #[cfg(windows)]
+        if value["selected"]["owned"] == true {
+            crate::sudovda::mark_prepared(peer_id);
+        }
         value["timings"]["hostRequestMs"] = json!(started.elapsed().as_secs_f64() * 1000.0);
         Ok(value)
     }
