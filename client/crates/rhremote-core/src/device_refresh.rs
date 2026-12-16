@@ -5,20 +5,30 @@ use serde_json::{Value,json};
 
 struct Snapshot {devices:Vec<Device>,stream:u64,pair:u64,profiles:serde_json::Map<String,Value>,target:Option<String>}
 impl Snapshot{
-    fn apply(&mut self,state:&mut State,observation:DeviceObservation)->bool{
-        if state.stream_epoch!=self.stream || state.pair_attempt!=self.pair{return false;}
+    fn apply(&mut self,state:&mut State,observation:DeviceObservation)->(bool,Option<crate::Saved>){
+        if state.stream_epoch!=self.stream || state.pair_attempt!=self.pair{return (false,None);}
         let uuid=&observation.device.uuid;
-        if self.target.as_ref().is_some_and(|target|target!=uuid){return false;}
-        if self.profiles.get(uuid)!=Some(&serde_json::to_value(state.saved.effective_profile(uuid)).unwrap()){return false;}
-        let Some(index)=state.devices.iter().position(|device|&device.uuid==uuid)else{return false;};
-        if !self.devices.iter().any(|before|before==&state.devices[index]){return false;}
+        if self.target.as_ref().is_some_and(|target|target!=uuid){return (false,None);}
+        if self.profiles.get(uuid)!=Some(&serde_json::to_value(state.saved.effective_profile(uuid)).unwrap()){return (false,None);}
+        let Some(index)=state.devices.iter().position(|device|&device.uuid==uuid)else{return (false,None);};
+        if !self.devices.iter().any(|before|before==&state.devices[index]){return (false,None);}
         let mut update=observation.device;
         if !observation.pairing_verified{update.paired=state.devices[index].paired||observation.check.as_ref().is_some_and(|check|check.has_certificate);}
         update.display_name=state.saved.devices.iter().find(|stored|stored.uuid==update.uuid).map(|stored|stored.display_name.clone()).unwrap_or_default();
         if observation.pairing_verified{state.devices_pending.retain(|uuid|uuid!=&update.uuid);}else if !state.devices_pending.contains(&update.uuid){state.devices_pending.push(update.uuid.clone());}
         state.update_device_check(&update.uuid,observation.pairing_verified,observation.check);
+        let mut to_persist=None;
+        if observation.pairing_verified {
+            if let Some(stored)=state.saved.devices.iter_mut().find(|stored|stored.uuid==update.uuid) {
+                if stored.address!=update.address || stored.addresses!=update.addresses {
+                    stored.address=update.address.clone();
+                    stored.addresses=update.addresses.clone();
+                    to_persist=Some(state.saved.clone());
+                }
+            }
+        }
         if let Some(expected)=self.devices.iter_mut().find(|expected|expected.uuid==update.uuid){*expected=update.clone();}
-        state.devices[index]=update;true
+        state.devices[index]=update;(true,to_persist)
     }
 }
 fn ids(result:&Value,key:&str)->Result<Option<std::collections::HashSet<String>>,String>{result.get(key).map(|value|serde_json::from_value::<Vec<String>>(value.clone()).map(|ids|ids.into_iter().collect()).map_err(|e|e.to_string())).transpose()}
@@ -38,15 +48,20 @@ impl Controller {
         // Never trust caller-supplied profiles in this shared action.
         if !args.is_object(){args=json!({});}
         args["profiles"]=Value::Object(snapshot.profiles.clone());
-        let mut publish=|observation|{let mut state=self.state.lock().unwrap();if snapshot.apply(&mut state,observation){state.revision+=1;}};
+        let mut publish=|observation|{
+            let to_persist={let mut state=self.state.lock().unwrap();let (applied,next)=snapshot.apply(&mut state,observation);if applied{state.revision+=1;}next};
+            if let Some(next)=to_persist{let _=self.persist(&next);}
+        };
         let outcome=self.platform.observe_devices(&args,&mut publish).and_then(|result|{
             let rows=result.get("devices").map(|rows|serde_json::from_value::<Vec<Device>>(rows.clone()).map_err(|e|e.to_string())).transpose()?;
             let checks=result.get("checks").map(|checks|serde_json::from_value::<std::collections::BTreeMap<String,crate::DeviceCheck>>(checks.clone()).map_err(|e|e.to_string())).transpose()?.unwrap_or_default();
             Ok((rows,ids(&result,"observedUuids")?,ids(&result,"verifiedUuids")?,checks))
         });
+        let (revision,stale,to_persist)={
         let mut state=self.state.lock().unwrap();state.devices_refreshing=false;state.revision+=1;
         let (refreshed,observed,verified,checks)=match outcome {Ok(rows)=>rows,Err(error)=>{state.devices_refresh_error=error.clone();return Err(error);}};
         let stale=state.stream_epoch!=snapshot.stream || state.pair_attempt!=snapshot.pair;
+        let mut to_persist=None;
         if !stale {
             if let Some(refreshed)=refreshed {
                 // Only records unchanged since admission can accept this observation.
@@ -56,14 +71,17 @@ impl Controller {
                     if observed.as_ref().is_some_and(|ids|!ids.contains(&row.uuid)){continue;}
                     let pairing_verified=verified.as_ref().is_none_or(|ids|ids.contains(&row.uuid));
                     let check=checks.get(&row.uuid).cloned();
-                    if !snapshot.devices.iter().any(|old|old.uuid==row.uuid) && !state.devices.iter().any(|current|current.uuid==row.uuid){if !pairing_verified{state.devices_pending.push(row.uuid.clone());}state.update_device_check(&row.uuid,pairing_verified,check);state.devices.push(row);}else{snapshot.apply(&mut state,DeviceObservation{device:row,pairing_verified,check});}
+                    if !snapshot.devices.iter().any(|old|old.uuid==row.uuid) && !state.devices.iter().any(|current|current.uuid==row.uuid){if !pairing_verified{state.devices_pending.push(row.uuid.clone());}state.update_device_check(&row.uuid,pairing_verified,check);state.devices.push(row);}else{let (_,next)=snapshot.apply(&mut state,DeviceObservation{device:row,pairing_verified,check});if next.is_some(){to_persist=next;}}
                 }
                 let saved=state.saved.devices.clone();
                 for row in &mut state.devices {row.display_name=saved.iter().find(|stored|stored.uuid==row.uuid).map(|stored|stored.display_name.clone()).unwrap_or_default();}
                 state.devices.sort_by_key(|row|saved.iter().position(|stored|stored.uuid==row.uuid).unwrap_or(usize::MAX));
             }
         }
-        Ok(json!({"revision":state.revision,"refreshing":false,"stale":stale}))
+        (state.revision,stale,to_persist)
+        };
+        if let Some(next)=to_persist{let _=self.persist(&next);}
+        Ok(json!({"revision":revision,"refreshing":false,"stale":stale}))
     }
 }
 
@@ -266,5 +284,22 @@ mod tests {
         assert_eq!(c.state()["devices"][0]["online"],false,"an old route observation replaced the new policy's unverified state");
         assert_eq!(c.state()["devices"][1]["online"],true);
         assert_eq!(c.profile("host").network_mode,"lan");std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn verified_refresh_persists_updated_lan_address_into_saved_preferences(){
+        let mut updated=device("host",true,true);
+        updated.address="192.168.0.106".into();
+        updated.addresses=vec!["100.115.85.155".into()];
+        let(c,_,started,release,path)=fixture(vec![updated.clone(),device("other",false,false)]);
+        assert_eq!(c.dispatch("device.network.configure",json!({"uuid":"host","address":"192.168.0.100","addresses":["100.115.85.155"]}))["ok"],true);
+        let worker={let c=c.clone();std::thread::spawn(move||c.dispatch("devices.refresh",json!({"uuid":"host"})))};
+        started.recv_timeout(Duration::from_secs(2)).unwrap();release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap()["ok"],true);
+        let state=c.state();
+        assert_eq!(state["devices"][0]["address"],"192.168.0.106");
+        assert_eq!(state["saved"]["devices"][0]["address"],"192.168.0.106");
+        let on_disk:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["devices"][0]["address"],"192.168.0.106");
+        std::fs::remove_file(path).unwrap();
     }
 }

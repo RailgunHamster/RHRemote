@@ -64,6 +64,22 @@ public final class RhNetwork {
         if(s.equals("::1")||s.startsWith("fd")&&s.contains(":")||s.startsWith("fe80:"))return "lan";
         return s.contains(":")?"internet":"auto";
     }
+    public static boolean isLanIpv4(String address){
+        if(address==null)return false;
+        String s=address.replace("[","").replace("]","");
+        if(!s.matches("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"))return false;
+        try{
+            String[] p=s.split("\\.");
+            int a=Integer.parseInt(p[0]),b=Integer.parseInt(p[1]),c=Integer.parseInt(p[2]),d=Integer.parseInt(p[3]);
+            if(a>255||b>255||c>255||d>255)return false;
+            return a==10||(a==192&&b==168)||(a==172&&b>=16&&b<=31);
+        }catch(NumberFormatException ignored){return false;}
+    }
+    public static boolean isHostname(String address){
+        if(address==null)return false;
+        try{validate(address);}catch(IOException invalid){return false;}
+        return kind(address).equals("auto");
+    }
     public static List<String> addresses(JSONObject host)throws Exception {
         LinkedHashMap<String,String> unique=new LinkedHashMap<>();
         String primary=host.getString("address");validate(primary);unique.put(primary.toLowerCase(Locale.ROOT),primary);
@@ -345,6 +361,7 @@ public final class RhNetwork {
         }catch(IOException e){checkpoint(operation);ports.put(RhActions.obj("port",port,"ok",false));}result.put("tcpPorts",ports);
         if(source.serverCert!=null)try {
             checkpoint(operation);JSONObject info=RhHost.request(c,address,source.serverCert.getEncoded(),"/v1/network",null,operation).getJSONObject("result");result.put("host",info);
+            if(options==null)try{RhShared.rememberNetwork(c,source,info);}catch(Exception ignored){}
             JSONObject ticket=RhHost.request(c,address,source.serverCert.getEncoded(),"/v1/network/probe",null,operation).getJSONObject("result");
             int port=ticket.getInt("udpPort");if(port!=47995)throw new IOException("诊断端口无效");byte[] token=ticket.getString("token").getBytes(StandardCharsets.US_ASCII);
             try(DatagramSocket socket=new DatagramSocket();RhCancellation.Watch request=operation==null?null:operation.watch(socket::close)){checkpoint(operation);socket.connect(InetAddress.getByName(address),RhTunnel.port(address,port));socket.setSoTimeout(1200);checkpoint(operation);socket.send(new DatagramPacket(token,token.length));byte[] response=new byte[128];DatagramPacket packet=new DatagramPacket(response,response.length);socket.receive(packet);checkpoint(operation);info.put("mediaUdp",packet.getLength()==token.length&&Arrays.equals(token,Arrays.copyOf(response,packet.getLength()))?"reachable":"invalid_reply");}

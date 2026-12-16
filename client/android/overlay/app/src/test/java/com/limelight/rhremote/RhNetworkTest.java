@@ -64,4 +64,32 @@ public class RhNetworkTest {
         RhShared.rememberNetwork(c,d,RhActions.obj("addresses",new JSONArray().put("100.122.230.22")));
         assertTrue(RhNetwork.addresses(RhNetwork.host(c,d.uuid)).contains("100.122.230.22"));
     }
+    @Test public void learnedLanAddressesUpdateStaleLanPrimaryAndPreserveHostnamePrimary()throws Exception{
+        android.content.Context c=org.robolectric.RuntimeEnvironment.getApplication();
+        com.limelight.nvstream.http.ComputerDetails ipHost=new com.limelight.nvstream.http.ComputerDetails();ipHost.uuid="lan-update-host";ipHost.name="RailgunHamster";
+        ipHost.manualAddress=new com.limelight.nvstream.http.ComputerDetails.AddressTuple("192.168.0.100",47989);
+        RhShared.saveProfile(c,ipHost,profile(),"");
+        RhShared.saveAddresses(c,ipHost.uuid,"192.168.0.100",new JSONArray().put("100.115.85.155").put("192.168.0.99"));
+        RhShared.rememberNetwork(c,ipHost,RhActions.obj("lanAddresses",new JSONArray().put("192.168.0.106").put("127.0.0.1").put("100.115.85.155").put("http://bad/"),"addresses",new JSONArray().put("100.115.85.155")));
+        JSONObject savedIp=RhNetwork.host(c,ipHost.uuid);
+        assertEquals("192.168.0.106",savedIp.getString("address"));
+        assertEquals(java.util.Arrays.asList("192.168.0.106","100.115.85.155"),RhNetwork.addresses(savedIp));
+
+        com.limelight.nvstream.http.ComputerDetails namedHost=new com.limelight.nvstream.http.ComputerDetails();namedHost.uuid="named-host";namedHost.name="RailgunHamster";
+        namedHost.manualAddress=new com.limelight.nvstream.http.ComputerDetails.AddressTuple("RailgunHamster",47989);
+        RhShared.saveProfile(c,namedHost,profile(),"");
+        RhShared.saveAddresses(c,namedHost.uuid,"RailgunHamster",new JSONArray().put("192.168.0.100").put("100.115.85.155"));
+        RhShared.rememberNetwork(c,namedHost,RhActions.obj("lanAddresses",new JSONArray().put("192.168.0.106"),"addresses",new JSONArray().put("100.115.85.155")));
+        JSONObject savedNamed=RhNetwork.host(c,namedHost.uuid);
+        assertEquals("RailgunHamster",savedNamed.getString("address"));
+        assertEquals(java.util.Arrays.asList("RailgunHamster","100.115.85.155","192.168.0.106"),RhNetwork.addresses(savedNamed));
+
+        // Re-adding a LAN-IP device by hostname promotes the hostname to primary while retaining LAN IP fallback.
+        com.limelight.nvstream.http.ComputerDetails readd=new com.limelight.nvstream.http.ComputerDetails();readd.uuid=ipHost.uuid;readd.name="RailgunHamster";
+        readd.manualAddress=new com.limelight.nvstream.http.ComputerDetails.AddressTuple("RailgunHamster",47989);
+        RhShared.addDevice(c,readd,verified->verified);
+        JSONObject promoted=RhNetwork.host(c,ipHost.uuid);
+        assertEquals("RailgunHamster",promoted.getString("address"));
+        assertTrue(RhNetwork.addresses(promoted).contains("192.168.0.106"));
+    }
 }

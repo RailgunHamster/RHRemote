@@ -2,8 +2,13 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.2.45",
+      "publishedAt": "2026-12-16T17:29:23.7577992+00:00",
+      "notes": "发布时间：2026-12-17 01:29 UTC+08:00\n\n# RHRemote 0.2.45\n\n## Windows 服务端 0.2.38\n\n- 主机 `/v1/network` 接口新增 `lanAddresses` 字段，通过系统网卡接口上报当前在线物理以太网 / Wi-Fi 的私有局域网 IPv4 地址（优先带默认网关的网卡），自动过滤 WSL、Hyper-V、VMware、VirtualBox、Tailscale、Radmin、SSTAP 等虚拟与隧道网卡。\n\n## Windows / Android 客户端 0.2.45\n\n- 支持自动学习并持久化主机的最新局域网 IP：通过任意可达路径（如 Tailscale 或新局域网地址）与已配对主机完成双向 TLS 通信后，自动将失效的旧局域网 IP 更新为最新地址，并清理已失效的旧 DHCP 地址，随配置持久化与 WebDAV 同步。\n- 修复客户端在探测回退或重新添加设备时覆盖主机名的问题：首选地址为机器名时不再被解析出的 IP 覆盖，最新局域网 IP 会维护在备用地址列表中；对原保存为局域网 IP 的设备重新输入机器名添加时，将机器名提升为首选地址并保留原 IP 作为备用。\n\n## 其他说明\n\n- macOS 客户端沿用 0.2.35。\n"
+    },
+    {
       "version": "0.2.44",
-      "publishedAt": "2026-12-11T08:01:33.1344956+00:00",
+      "publishedAt": "2026-12-11T16:01:33.1344956+08:00",
       "notes": "发布时间：2026-12-11 16:01 UTC+08:00\n\n# RHRemote 0.2.44\n\n## Windows 服务端 0.2.37\n\n- 优化「自动」屏幕模式下的分辨率匹配策略：若现有实体显示器或虚拟屏分辨率与当前连接客户端不一致，不再继续沿用错配屏幕，而是自动创建新的匹配分辨率 SudoVDA 虚拟屏并移除旧的 RHRemote 虚拟屏；仅当 SudoVDA 建屏失败且存在可用实体屏时才回退。\n- 完善 Hyper-V、RDP、USBMMIDD、VMware、VirtualBox、QXL、VirtIO 等虚拟显示驱动识别，并在切回分辨率匹配的实体显示器且串流空闲时自动清理残留的 RHRemote 虚拟屏。\n\n## Windows / Android 客户端 0.2.44\n\n- 修复手动关闭串流窗口或退出串流页面时被误判为连接中断、导致客户端反复自动重连的问题：主动关闭窗口（含 `SDL_WINDOWEVENT_CLOSE` / `SDL_QUIT`）或正常结束连接（`ML_ERROR_GRACEFUL_TERMINATION`）会标记本地断开并立即解除恢复状态，避免陈旧状态或同窗口重试再次拉起连接。\n- 修复 Android 在 Activity 结束回调 `Game.onPause()` 中与后台恢复状态的并发竞态。\n\n## 其他说明\n\n- macOS 客户端沿用 0.2.35。\n"
     },
     {

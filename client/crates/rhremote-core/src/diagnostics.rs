@@ -15,7 +15,7 @@ impl DiagnosticTask for LegacyTask {
     fn run(&mut self,cancel:Arc<AtomicBool>)->Result<Value,String>{checkpoint(&cancel)?;self.platform.execute("device.network.diagnose",&self.args)}
     fn cleanup(&mut self)->Result<(),String>{Ok(())}
 }
-struct Flight {cancel:Arc<AtomicBool>,task:Mutex<Box<dyn DiagnosticTask>>,result:Mutex<Result<Value,String>>}
+struct Flight {cancel:Arc<AtomicBool>,task:Mutex<Box<dyn DiagnosticTask>>,result:Mutex<Result<Value,String>>,allow_learn:bool,uuid:String,initial_address:String,initial_addresses:Vec<String>}
 impl std::fmt::Debug for Flight {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("DiagnosticFlight")}}
 #[derive(Clone,Debug,Serialize)]
 #[serde(rename_all="camelCase")]
@@ -68,9 +68,14 @@ impl Controller {
                 if let Some(draft)=args.get("draftId"){if draft.as_str()!=Some(s.profile_draft_id.as_str())||s.page!="settings"||s.profile_tab!="network"||s.selected!=device.uuid{return Err("连接设置已切换，请使用当前页面的诊断操作".into());}}
                 if let Some(expected)=args.get("expectedIntent"){if expected.as_str()!=Some(intent.as_str()){return Err("连接设置已变化，请重新点击诊断".into());}}
                 if let Some(expected)=args.get("expectedOperationId"){if expected.as_u64()!=Some(s.diagnostics.operation_id){return Err("诊断任务已变化，请重新点击".into());}}
+                let editing=s.selected==device.uuid&&s.draft.is_some();
+                let allow_learn=!editing&&args.get("address").is_none()&&args.get("addresses").is_none();
+                let initial_address=device.address.clone();
+                let initial_addresses=device.addresses.clone();
                 let task=match self.platform.prepare_diagnostic(&device,&profile){Some(Ok(task))=>task,Some(Err(error))=>return Err(input_error(&mut s,&args,error)),None=>Box::new(LegacyTask{platform:self.platform.clone(),args:json!({"device":device,"profile":profile})})};
                 let operation=s.diagnostics.operation_id.checked_add(1).ok_or("诊断编号已耗尽，请重新启动应用")?;
-                s.diagnostics=DiagnosticState{operation_id:operation,uuid:device.uuid,name:if device.display_name.is_empty(){device.name}else{device.display_name},busy:true,phase:"running".into(),request_intent:intent,flight:Some(Arc::new(Flight{cancel:Arc::new(AtomicBool::new(false)),task:Mutex::new(task),result:Mutex::new(Ok(Value::Null))})),..Default::default()};s.revision+=1;operation};
+                let uuid=device.uuid.clone();
+                s.diagnostics=DiagnosticState{operation_id:operation,uuid:device.uuid,name:if device.display_name.is_empty(){device.name}else{device.display_name},busy:true,phase:"running".into(),request_intent:intent,flight:Some(Arc::new(Flight{cancel:Arc::new(AtomicBool::new(false)),task:Mutex::new(task),result:Mutex::new(Ok(Value::Null)),allow_learn,uuid,initial_address,initial_addresses})),..Default::default()};s.revision+=1;operation};
             self.spawn_diagnostic(operation,false)?;return Ok(json!({"accepted":true,"operationId":operation}));
         }
         let mut s=self.state.lock().unwrap();
@@ -95,12 +100,30 @@ impl Controller {
             if !cleanup_only{*flight.result.lock().unwrap()=checkpoint(&flight.cancel).and_then(|_|task.run(flight.cancel.clone()));}
             {let mut s=owner.state.lock().unwrap();if s.diagnostics.operation_id!=operation{return;}if !flight.cancel.load(Ordering::SeqCst){s.diagnostics.phase="cleaning".into();}s.revision+=1;}
             let cleaned=task.cleanup();drop(task);
-            let close={let mut s=owner.state.lock().unwrap();let job=&mut s.diagnostics;if job.operation_id!=operation{return;}
-                let close=match cleaned{Err(error)=>{job.phase="cleanup-error".into();job.error=format!("诊断通道清理失败，请重试清理：{error}");false},Ok(())=>{
+            let (close,to_persist)={let mut s=owner.state.lock().unwrap();let mut to_persist=None;let job=&mut s.diagnostics;if job.operation_id!=operation{return;}
+                let (close,learned_host)=match cleaned{Err(error)=>{job.phase="cleanup-error".into();job.error=format!("诊断通道清理失败，请重试清理：{error}");(false,None)},Ok(())=>{
                     job.busy=false;let result=flight.result.lock().unwrap().clone();job.result=result.as_ref().ok().cloned().unwrap_or(Value::Null);
                     let cancelled=flight.cancel.load(Ordering::SeqCst);job.phase=if cancelled{"cancelled"}else if result.is_ok(){"completed"}else{"error"}.into();job.error=if cancelled{String::new()}else{result.err().unwrap_or_default()};
-                    let close=job.close_requested;job.close_requested=false;job.flight=None;if job.result.is_object(){s.network=job.result.clone();}if close{s.closing=true;}close
-                }};s.revision+=1;close};
+                    let learned_host=if !cancelled && flight.allow_learn {job.result.get("host").filter(|v|v.is_object()).cloned()}else{None};
+                    let close=job.close_requested;job.close_requested=false;job.flight=None;if job.result.is_object(){s.network=job.result.clone();}if close{s.closing=true;}(close,learned_host)
+                }};
+                if let Some(host)=learned_host {
+                    let lan:Vec<String>=host["lanAddresses"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                    let tailscale:Vec<String>=host["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                    let transport=host["transport"]["address"].as_str();
+                    if let Some(device)=s.devices.iter_mut().find(|d|d.uuid==flight.uuid && d.address==flight.initial_address && d.addresses==flight.initial_addresses) {
+                        let (next_primary,next_extras,changed)=network::apply_learned_network(&device.address,&device.addresses,&lan,&tailscale,transport);
+                        if changed {
+                            device.address=next_primary.clone();device.addresses=next_extras.clone();
+                            if let Some(stored)=s.saved.devices.iter_mut().find(|d|d.uuid==flight.uuid) {
+                                stored.address=next_primary;stored.addresses=next_extras;
+                                to_persist=Some(s.saved.clone());
+                            }
+                        }
+                    }
+                }
+                s.revision+=1;(close,to_persist)};
+            if let Some(next)=to_persist{let _=owner.persist(&next);}
             if close{let result=owner.dispatch("window.close",json!({}));if result["ok"]!=true{owner.message(result["error"].as_str().unwrap_or("关闭失败").into());}}
         });
         if let Err(error)=result{let mut s=self.state.lock().unwrap();if s.diagnostics.operation_id==operation{s.diagnostics.phase="cleanup-error".into();s.diagnostics.error="诊断任务无法启动，请重试清理".into();s.revision+=1;}return Err(error.to_string());}Ok(())
