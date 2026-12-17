@@ -181,8 +181,11 @@ public final class RhShared {
         if(host==null){host=metadata(verified,false,"");if(host==null)throw new IOException("设备地址无效");devices.put(host);}
         else{
             host.put("name",verified.name);java.util.List<String> addresses=RhNetwork.addresses(host);String entered=verified.manualAddress.address;
+            String currentPrimary=host.getString("address");
+            boolean promoteHostname=RhNetwork.isHostname(entered)&&RhNetwork.isLanIpv4(currentPrimary);
+            String nextPrimary=promoteHostname?entered:currentPrimary;
             if(addresses.stream().noneMatch(a->a.equalsIgnoreCase(entered)))addresses.add(entered);
-            JSONArray extra=new JSONArray();for(String address:addresses)if(!address.equalsIgnoreCase(host.getString("address")))extra.put(address);host.put("addresses",extra);RhNetwork.addresses(host);
+            JSONArray extra=new JSONArray();for(String address:addresses)if(!address.equalsIgnoreCase(nextPrimary))extra.put(address);host.put("address",nextPrimary).put("addresses",extra);RhNetwork.addresses(host);
         }
         String client=clientId(c);next.getJSONObject("clients").put(client,clientInfo());JSONObject group=next.getJSONObject("profiles").optJSONObject(client);if(group==null){group=new JSONObject();next.getJSONObject("profiles").put(client,group);}if(!group.has(verified.uuid))group.put(verified.uuid,RhProfile.load(c,verified.uuid).clientJson());
         validate(next);write(file(c),next);
@@ -200,22 +203,63 @@ public final class RhShared {
         JSONArray devices=shared.getJSONArray("devices");
         for(int i=0;i<devices.length();i++) {
             JSONObject device=devices.getJSONObject(i);if(!source.uuid.equals(device.getString("uuid")))continue;
-            List<String> saved=RhNetwork.addresses(device);LinkedHashMap<String,String> merged=new LinkedHashMap<>();
-            for(String value:saved)merged.put(value.replace("[","").replace("]","").toLowerCase(Locale.ROOT),value);
-            JSONArray learned=response.optJSONArray("addresses");if(learned==null)learned=new JSONArray();else learned=new JSONArray(learned.toString());
-            JSONObject transport=response.optJSONObject("transport");String endpoint=transport==null?"":transport.optString("address");
-            if(endpoint.matches("rhr:[0-9a-fA-F]{64}"))learned.put(endpoint);
-            for(int n=0;n<learned.length()&&merged.size()<8;n++) {
-                String value=learned.optString(n),kind=RhNetwork.kind(value);
+            List<String> saved=RhNetwork.addresses(device);
+            String currentPrimary=saved.get(0);
+            List<String> currentExtras=saved.subList(1,saved.size());
+
+            List<String> lan=new ArrayList<>();
+            JSONArray lanRaw=response.optJSONArray("lanAddresses");
+            if(lanRaw!=null)for(int n=0;n<lanRaw.length();n++){
+                String value=lanRaw.optString(n);
+                if(!RhNetwork.isLanIpv4(value))continue;
+                try{RhNetwork.validate(value);}catch(IOException invalid){continue;}
+                if(lan.stream().noneMatch(old->old.equalsIgnoreCase(value)))lan.add(value);
+            }
+
+            List<String> tailscale=new ArrayList<>();
+            JSONArray learned=response.optJSONArray("addresses");
+            if(learned!=null)for(int n=0;n<learned.length();n++){
+                String value=learned.optString(n);
                 // Host-reported VPN addresses must be literal Tailscale addresses;
                 // do not import arbitrary hostnames or URLs from this field.
-                if(!kind.equals("tailscale")&&!kind.equals("transport"))continue;
+                if(!RhNetwork.kind(value).equals("tailscale"))continue;
                 try{RhNetwork.validate(value);}catch(IOException invalid){continue;}
-                merged.putIfAbsent(value.replace("[","").replace("]","").toLowerCase(Locale.ROOT),value);
+                if(tailscale.stream().noneMatch(old->old.equalsIgnoreCase(value)))tailscale.add(value);
             }
-            if(merged.size()==saved.size())return;
-            JSONArray extra=new JSONArray();boolean primary=true;for(String value:merged.values()){if(primary){primary=false;continue;}extra.put(value);}
-            device.put("addresses",extra);validate(shared);write(file(c),shared);return;
+
+            JSONObject transport=response.optJSONObject("transport");
+            String endpoint=transport==null?"":transport.optString("address");
+            if(!endpoint.matches("rhr:[0-9a-fA-F]{64}"))endpoint="";
+
+            String nextPrimary=currentPrimary;
+            if(RhNetwork.isLanIpv4(currentPrimary)&&!lan.isEmpty()&&lan.stream().noneMatch(ip->ip.equalsIgnoreCase(currentPrimary))) {
+                nextPrimary=lan.get(0);
+            }
+
+            String primaryKey=nextPrimary.replace("[","").replace("]","").toLowerCase(Locale.ROOT);
+            LinkedHashMap<String,String> mergedExtras=new LinkedHashMap<>();
+            for(String value:currentExtras){
+                if(!lan.isEmpty()&&RhNetwork.isLanIpv4(value)&&lan.stream().noneMatch(ip->ip.equalsIgnoreCase(value)))continue;
+                String key=value.replace("[","").replace("]","").toLowerCase(Locale.ROOT);
+                if(!key.equals(primaryKey)&&mergedExtras.size()<7)mergedExtras.putIfAbsent(key,value);
+            }
+            for(String value:lan){
+                String key=value.replace("[","").replace("]","").toLowerCase(Locale.ROOT);
+                if(!key.equals(primaryKey)&&mergedExtras.size()<7)mergedExtras.putIfAbsent(key,value);
+            }
+            for(String value:tailscale){
+                String key=value.replace("[","").replace("]","").toLowerCase(Locale.ROOT);
+                if(!key.equals(primaryKey)&&mergedExtras.size()<7)mergedExtras.putIfAbsent(key,value);
+            }
+            if(!endpoint.isEmpty()&&mergedExtras.size()<7){
+                String key=endpoint.toLowerCase(Locale.ROOT);
+                if(!key.equals(primaryKey))mergedExtras.putIfAbsent(key,endpoint);
+            }
+
+            List<String> nextExtrasList=new ArrayList<>(mergedExtras.values());
+            if(nextPrimary.equals(currentPrimary)&&nextExtrasList.equals(currentExtras))return;
+            JSONArray extra=new JSONArray();for(String value:nextExtrasList)extra.put(value);
+            device.put("address",nextPrimary).put("addresses",extra);validate(shared);write(file(c),shared);return;
         }
     }
     public static synchronized void saveDisplayName(Context c,ComputerDetails device,String name)throws Exception {

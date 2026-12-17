@@ -80,14 +80,36 @@ impl Probe {
         }
     }
 }
-pub fn information() -> Value {
+fn tailscale_executable() -> std::path::PathBuf {
     #[cfg(windows)]
-    let executable = std::path::PathBuf::from(
-        std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into()),
-    )
-    .join("Tailscale/tailscale.exe");
-    #[cfg(not(windows))]
-    let executable = std::path::PathBuf::from("/usr/bin/tailscale");
+    {
+        return std::path::PathBuf::from(
+            std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into()),
+        )
+        .join("Tailscale/tailscale.exe");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "/usr/local/bin/tailscale",
+        ] {
+            let path = std::path::PathBuf::from(candidate);
+            if path.is_file() {
+                return path;
+            }
+        }
+        return std::path::PathBuf::from("tailscale");
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::path::PathBuf::from("/usr/bin/tailscale")
+    }
+}
+
+pub fn information() -> Value {
+    let executable = tailscale_executable();
     let mut command = Command::new(executable);
     command
         .args(["status", "--json"])
@@ -135,12 +157,292 @@ pub fn information() -> Value {
         .filter(|s| s.parse::<IpAddr>().is_ok())
         .map(str::to_owned)
         .collect();
-    json!({"addresses":addresses,"tailscaleRunning":value["BackendState"]=="Running","relayPolicy":"tailscale-managed","mediaUdp":"not_tested"})
+    json!({"addresses":addresses,"lanAddresses":lan_addresses(),"tailscaleRunning":value["BackendState"]=="Running","relayPolicy":"tailscale-managed","mediaUdp":"not_tested"})
+}
+
+#[derive(Clone, Debug)]
+struct LanCandidate {
+    ip: std::net::Ipv4Addr,
+    has_gateway: bool,
+    metric: u32,
+    name: String,
+    description: String,
+}
+
+fn is_virtual_adapter(name: &str, description: &str) -> bool {
+    let lower_name = name.to_ascii_lowercase();
+    let lower_desc = description.to_ascii_lowercase();
+    for prefix in [
+        "lo", "docker", "veth", "br-", "virbr", "vmnet", "utun", "tun", "tap", "tailscale",
+        "wg", "zt", "awdl", "llw", "bridge", "anpi", "ap1",
+    ] {
+        if lower_name == prefix
+            || (prefix.len() >= 2 && lower_name.starts_with(prefix) && {
+                let rest = &lower_name[prefix.len()..];
+                rest.is_empty()
+                    || rest.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '_' | ' '))
+            })
+        {
+            return true;
+        }
+    }
+    for token in [
+        "vethernet",
+        "hyper-v",
+        "vmware",
+        "vmnet",
+        "virtualbox",
+        "vbox",
+        "wsl",
+        "tailscale",
+        "radmin",
+        "sstap",
+        "wintun",
+        "wireguard",
+        "zerotier",
+        "hamachi",
+        "openvpn",
+        "tap-windows",
+        "clash",
+        "mihomo",
+        "sing-box",
+        "loopback",
+        "bluetooth",
+        "virtual",
+        "docker",
+        "npcap",
+        "km-test",
+    ] {
+        if lower_name.contains(token) || lower_desc.contains(token) {
+            return true;
+        }
+    }
+    false
+}
+
+fn select_lan_addresses(candidates: Vec<LanCandidate>) -> Vec<String> {
+    let mut filtered: Vec<LanCandidate> = candidates
+        .into_iter()
+        .filter(|c| c.ip.is_private() && !is_virtual_adapter(&c.name, &c.description))
+        .collect();
+    filtered.sort_by_key(|c| (!c.has_gateway, c.metric, c.ip));
+    let mut result = Vec::new();
+    for candidate in filtered {
+        let text = candidate.ip.to_string();
+        if !result.contains(&text) {
+            result.push(text);
+            if result.len() >= 4 {
+                break;
+            }
+        }
+    }
+    result
+}
+
+#[cfg(windows)]
+fn lan_addresses() -> Vec<String> {
+    use windows::Win32::{
+        Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS},
+        NetworkManagement::{
+            IpHelper::{
+                GAA_FLAG_INCLUDE_GATEWAYS, GetAdaptersAddresses, IF_TYPE_ETHERNET_CSMACD,
+                IF_TYPE_IEEE80211, IP_ADAPTER_ADDRESSES_LH,
+            },
+            Ndis::IfOperStatusUp,
+        },
+        Networking::WinSock::{AF_INET, SOCKADDR_IN},
+    };
+    unsafe fn wide_to_string(ptr: windows::core::PWSTR) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        unsafe { ptr.to_string().unwrap_or_default() }
+    }
+    let mut size = 16384u32;
+    let mut buffer = vec![0u8; size as usize];
+    for _ in 0..3 {
+        let status = unsafe {
+            GetAdaptersAddresses(
+                AF_INET.0 as u32,
+                GAA_FLAG_INCLUDE_GATEWAYS,
+                None,
+                Some(buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+                &mut size,
+            )
+        };
+        if status == ERROR_SUCCESS.0 {
+            break;
+        }
+        if status == ERROR_BUFFER_OVERFLOW.0 && size <= 4 * 1024 * 1024 {
+            buffer.resize(size as usize, 0);
+            continue;
+        }
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    let mut current = buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !current.is_null() {
+        let adapter = unsafe { &*current };
+        if adapter.OperStatus == IfOperStatusUp
+            && matches!(adapter.IfType, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211)
+        {
+            let name = unsafe { wide_to_string(adapter.FriendlyName) };
+            let description = unsafe { wide_to_string(adapter.Description) };
+            let mut has_gateway = false;
+            let mut gw = adapter.FirstGatewayAddress;
+            while !gw.is_null() {
+                let entry = unsafe { &*gw };
+                if !entry.Address.lpSockaddr.is_null() {
+                    let sa = unsafe { &*entry.Address.lpSockaddr };
+                    if sa.sa_family == AF_INET {
+                        let sin = unsafe { &*(entry.Address.lpSockaddr as *const SOCKADDR_IN) };
+                        let b = unsafe { sin.sin_addr.S_un.S_un_b };
+                        if [b.s_b1, b.s_b2, b.s_b3, b.s_b4] != [0, 0, 0, 0] {
+                            has_gateway = true;
+                            break;
+                        }
+                    }
+                }
+                gw = entry.Next;
+            }
+            let mut unicast = adapter.FirstUnicastAddress;
+            while !unicast.is_null() {
+                let entry = unsafe { &*unicast };
+                if !entry.Address.lpSockaddr.is_null() {
+                    let sa = unsafe { &*entry.Address.lpSockaddr };
+                    if sa.sa_family == AF_INET {
+                        let sin = unsafe { &*(entry.Address.lpSockaddr as *const SOCKADDR_IN) };
+                        let b = unsafe { sin.sin_addr.S_un.S_un_b };
+                        let ip = std::net::Ipv4Addr::new(b.s_b1, b.s_b2, b.s_b3, b.s_b4);
+                        candidates.push(LanCandidate {
+                            ip,
+                            has_gateway,
+                            metric: adapter.Ipv4Metric,
+                            name: name.clone(),
+                            description: description.clone(),
+                        });
+                    }
+                }
+                unicast = entry.Next;
+            }
+        }
+        current = adapter.Next;
+    }
+    select_lan_addresses(candidates)
+}
+
+#[cfg(target_os = "linux")]
+fn lan_addresses() -> Vec<String> {
+    use std::ffi::CStr;
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut list) } != 0 || list.is_null() {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    let mut current = list;
+    while !current.is_null() {
+        let iface = unsafe { &*current };
+        let flags = iface.ifa_flags as i32;
+        if (flags & libc::IFF_UP) != 0
+            && (flags & libc::IFF_LOOPBACK) == 0
+            && (flags & libc::IFF_POINTOPOINT) == 0
+            && !iface.ifa_addr.is_null()
+            && !iface.ifa_name.is_null()
+        {
+            let family = unsafe { (*iface.ifa_addr).sa_family as i32 };
+            if family == libc::AF_INET {
+                let sin = unsafe { &*(iface.ifa_addr as *const libc::sockaddr_in) };
+                let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                let name = unsafe { CStr::from_ptr(iface.ifa_name) }
+                    .to_string_lossy()
+                    .into_owned();
+                candidates.push(LanCandidate {
+                    ip,
+                    has_gateway: false,
+                    metric: 0,
+                    name,
+                    description: String::new(),
+                });
+            }
+        }
+        current = iface.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(list) };
+    select_lan_addresses(candidates)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn lan_addresses() -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lan_selection_prioritizes_gateway_physical_nics_and_excludes_virtual_adapters() {
+        let picked = select_lan_addresses(vec![
+            LanCandidate {
+                ip: "172.25.80.1".parse().unwrap(),
+                has_gateway: false,
+                metric: 10,
+                name: "vEthernet (WSL (Hyper-V firewall))".into(),
+                description: "Hyper-V Virtual Ethernet Adapter".into(),
+            },
+            LanCandidate {
+                ip: "192.168.200.1".parse().unwrap(),
+                has_gateway: false,
+                metric: 15,
+                name: "VMware Network Adapter VMnet8".into(),
+                description: "VMware Virtual Ethernet Adapter".into(),
+            },
+            LanCandidate {
+                ip: "10.0.0.101".parse().unwrap(),
+                has_gateway: true,
+                metric: 5,
+                name: "SSTAP 1".into(),
+                description: "TAP-Windows Adapter V9".into(),
+            },
+            LanCandidate {
+                ip: "100.115.85.155".parse().unwrap(),
+                has_gateway: false,
+                metric: 5,
+                name: "Tailscale".into(),
+                description: "Tailscale Tunnel".into(),
+            },
+            LanCandidate {
+                ip: "26.119.184.16".parse().unwrap(),
+                has_gateway: true,
+                metric: 10,
+                name: "Radmin VPN".into(),
+                description: "Radmin VPN".into(),
+            },
+            LanCandidate {
+                ip: "192.168.1.50".parse().unwrap(),
+                has_gateway: false,
+                metric: 20,
+                name: "WLAN".into(),
+                description: "Intel(R) Wi-Fi 6E AX211".into(),
+            },
+            LanCandidate {
+                ip: "192.168.0.106".parse().unwrap(),
+                has_gateway: true,
+                metric: 25,
+                name: "以太网 2".into(),
+                description: "Intel(R) Ethernet Controller (3) I225-V".into(),
+            },
+        ]);
+        assert_eq!(picked, vec!["192.168.0.106", "192.168.1.50"]);
+    }
+    #[test]
+    fn live_lan_addresses_are_private_ipv4_literals() {
+        let addrs = lan_addresses();
+        eprintln!("detected lanAddresses={addrs:?}");
+        for a in &addrs {
+            let ip: std::net::Ipv4Addr = a.parse().expect("valid IPv4");
+            assert!(ip.is_private(), "non-private IPv4 reported: {ip}");
+        }
+    }
     #[test]
     fn udp_ticket_is_bound_to_source_and_single_use() {
         let probe = Probe::start("127.0.0.1:0");

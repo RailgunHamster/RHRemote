@@ -87,6 +87,92 @@ pub fn merge_extra(primary: &str, saved: &[String], observed: &[String]) -> Vec<
     result
 }
 
+pub fn is_lan_ipv4(address: &str) -> bool {
+    let bare = address.trim_matches(['[', ']']);
+    matches!(bare.parse::<IpAddr>(), Ok(IpAddr::V4(ip)) if ip.is_private())
+}
+
+pub fn is_hostname(address: &str) -> bool {
+    validate_address(address).is_ok()
+        && transport_id(address).is_none()
+        && address.trim_matches(['[', ']']).parse::<IpAddr>().is_err()
+}
+
+/// Apply host-reported network endpoints learned over paired mTLS `/v1/network`.
+/// Preserves hostnames and non-LAN primaries, replaces stale LAN IPv4 literals,
+/// and merges fresh LAN / Tailscale / transport endpoints within `MAX_ADDRESSES`.
+pub fn apply_learned_network(
+    primary: &str,
+    saved: &[String],
+    lan_addresses: &[String],
+    tailscale_addresses: &[String],
+    transport_address: Option<&str>,
+) -> (String, Vec<String>, bool) {
+    let mut lan = Vec::<String>::new();
+    for a in lan_addresses {
+        if validate_address(a).is_ok()
+            && is_lan_ipv4(a)
+            && !lan.iter().any(|old| old.eq_ignore_ascii_case(a))
+        {
+            lan.push(a.clone());
+        }
+    }
+    let mut tailscale = Vec::<String>::new();
+    for a in tailscale_addresses {
+        if validate_address(a).is_ok()
+            && kind(a) == "tailscale"
+            && !tailscale.iter().any(|old| old.eq_ignore_ascii_case(a))
+        {
+            tailscale.push(a.clone());
+        }
+    }
+    let transport = transport_address
+        .filter(|a| transport_id(a).is_some())
+        .map(str::to_owned);
+
+    let new_primary = if is_lan_ipv4(primary)
+        && !lan.is_empty()
+        && !lan.iter().any(|ip| ip.eq_ignore_ascii_case(primary))
+    {
+        lan[0].clone()
+    } else {
+        primary.to_owned()
+    };
+
+    let mut new_extras = Vec::<String>::new();
+    let push_unique = |list: &mut Vec<String>, candidate: &str, primary_addr: &str| {
+        if list.len() >= MAX_ADDRESSES - 1 {
+            return;
+        }
+        if validate_address(candidate).is_ok()
+            && !candidate.eq_ignore_ascii_case(primary_addr)
+            && !list.iter().any(|old| old.eq_ignore_ascii_case(candidate))
+        {
+            list.push(candidate.to_owned());
+        }
+    };
+    for a in saved {
+        if !lan.is_empty()
+            && is_lan_ipv4(a)
+            && !lan.iter().any(|ip| ip.eq_ignore_ascii_case(a))
+        {
+            continue;
+        }
+        push_unique(&mut new_extras, a, &new_primary);
+    }
+    for a in &lan {
+        push_unique(&mut new_extras, a, &new_primary);
+    }
+    for a in &tailscale {
+        push_unique(&mut new_extras, a, &new_primary);
+    }
+    if let Some(a) = &transport {
+        push_unique(&mut new_extras, a, &new_primary);
+    }
+    let changed = new_primary != primary || new_extras != saved;
+    (new_primary, new_extras, changed)
+}
+
 pub fn kind(address: &str) -> &'static str {
     if transport_id(address).is_some(){return "transport";}
     let bare = address.trim_matches(['[', ']']);
@@ -117,6 +203,48 @@ pub fn address_route(address:&str)->&'static str{match kind(address){"lan"|"auto
     #[test]fn order_is_explicit_unique_and_nonempty(){let mut p=Profile::default();assert!(p.validate().is_ok());p.route_order=vec!["relay".into(),"lan".into()];assert!(p.validate().is_ok());assert_eq!(route_rank(&p,"relay"),Some(0));assert_eq!(route_rank(&p,"public_direct"),None);p.route_order.push("relay".into());assert!(p.validate().is_err());p.route_order.clear();assert!(p.validate().is_err());}
     #[test]fn relay_settings_reject_credentials_and_paths(){for url in ["http://127.0.0.1:33447/","https://relay.example.com"]{assert!(validate_routes(&default_route_order(),url).is_ok());}for url in ["file:///tmp/relay","https://user:secret@relay.example.com","http://relay.example.com/admin","https://relay.example.com/?token=secret"]{assert!(validate_routes(&default_route_order(),url).is_err());}}
     #[test]fn transport_addresses_sync_without_private_material(){let id="a".repeat(64);let address=format!("rhr:{id}");assert!(validate_address(&address).is_ok());assert_eq!(transport_id(&address),Some(id.as_str()));assert_eq!(kind(&address),"transport");assert!(accepts("internet",&address));assert!(!accepts("lan",&address));assert!(validate_address("rhr:invalid").is_err());let p=Profile::default();let mut stored=serde_json::to_value(p).unwrap();stored["routeOrder"]=serde_json::json!(["relay","lan"]);let profile:Profile=serde_json::from_value(stored).unwrap();assert_eq!(profile.route_order,["relay","lan"]);assert!(profile.validate().is_ok());}
+    #[test]fn learned_lan_updates_stale_lan_primary_and_cleans_dead_dhcp_ips(){
+        let (p, extra, changed) = apply_learned_network(
+            "192.168.0.100",
+            &["100.115.85.155".into(), "192.168.0.99".into()],
+            &["192.168.0.106".into(), "127.0.0.1".into(), "100.115.85.155".into(), "http://bad/".into()],
+            &["100.115.85.155".into()],
+            None,
+        );
+        assert!(changed);
+        assert_eq!(p, "192.168.0.106");
+        assert_eq!(extra, vec!["100.115.85.155"]);
+    }
+    #[test]fn learned_lan_preserves_hostname_primary_and_updates_backup_lan_ip(){
+        let (p, extra, changed) = apply_learned_network(
+            "RailgunHamster",
+            &["192.168.0.100".into(), "100.115.85.155".into()],
+            &["192.168.0.106".into()],
+            &["100.115.85.155".into()],
+            None,
+        );
+        assert!(changed);
+        assert_eq!(p, "RailgunHamster");
+        assert_eq!(extra, vec!["100.115.85.155", "192.168.0.106"]);
+        let (p2, extra2, changed2) = apply_learned_network(
+            &p, &extra, &["192.168.0.106".into()], &["100.115.85.155".into()], None,
+        );
+        assert!(!changed2);
+        assert_eq!(p2, p);
+        assert_eq!(extra2, extra);
+    }
+    #[test]fn older_host_without_lan_addresses_preserves_existing_lan_ip(){
+        let (p, extra, changed) = apply_learned_network(
+            "192.168.0.100",
+            &[],
+            &[],
+            &["100.115.85.155".into()],
+            None,
+        );
+        assert!(changed);
+        assert_eq!(p, "192.168.0.100");
+        assert_eq!(extra, vec!["100.115.85.155"]);
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

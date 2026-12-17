@@ -220,7 +220,15 @@ impl Controller {
                 .find(|d| d.uuid.eq_ignore_ascii_case(&device.uuid))
             {
                 device.display_name = old.display_name.clone();
-                device.address = old.address.clone();
+                // If the user explicitly enters a hostname for a device previously saved as a
+                // LAN IP literal, honor the hostname as primary and keep the LAN IP as fallback.
+                let promote_hostname =
+                    network::is_hostname(&requested) && network::is_lan_ipv4(&old.address);
+                device.address = if promote_hostname {
+                    requested.clone()
+                } else {
+                    old.address.clone()
+                };
                 device.addresses = network::addresses(&old.address, &old.addresses)?;
                 if let Some(live) = s.devices.iter().find(|d| d.uuid == device.uuid) {
                     for address in std::iter::once(&live.address).chain(live.addresses.iter()) {
@@ -255,7 +263,16 @@ impl Controller {
                 .position(|d| d.uuid.eq_ignore_ascii_case(&device.uuid))
                 .unwrap_or(candidate.devices.len());
             candidate.devices.insert(index, device.clone());
-            let mut next = s.saved.clone();
+            if let Some(saved) = candidate
+                .saved
+                .devices
+                .iter_mut()
+                .find(|d| d.uuid.eq_ignore_ascii_case(&device.uuid))
+            {
+                saved.address = device.address.clone();
+                saved.addresses = device.addresses.clone();
+            }
+            let mut next = candidate.saved.clone();
             next.devices = sync_model::from_state(&candidate).devices;
             sync_model::from_state(&candidate).validate()?;
             self.persist(&next)?;
@@ -476,6 +493,21 @@ mod tests {
         assert_eq!(s["devices"][0]["displayName"], "工作机");
         assert_eq!(s["saved"]["devices"][0]["address"], "192.168.0.104");
         assert_eq!(s["saved"]["devices"][0]["addresses"][0], "100.73.139.109");
+    }
+    #[test]
+    fn readding_a_lan_ip_device_by_hostname_promotes_hostname_to_primary() {
+        let f = fixture();
+        let mut known = device();
+        known.paired = true;
+        f.c.replace_devices(vec![known]);
+        f.c.dispatch("device.settings.open", json!({"uuid":"new-host"}));
+        f.c.dispatch("settings.save", json!({}));
+        f.c.dispatch("device.add.open", json!({}));
+        start(&f, "RailgunHamster");
+        finish(&f, Ok(device()));
+        let s = f.c.state();
+        assert_eq!(s["saved"]["devices"][0]["address"], "RailgunHamster");
+        assert_eq!(s["saved"]["devices"][0]["addresses"][0], "192.168.0.104");
     }
     #[test]
     fn persistence_failure_keeps_the_form_and_never_publishes_success() {

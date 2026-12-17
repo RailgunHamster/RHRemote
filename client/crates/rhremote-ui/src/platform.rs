@@ -1002,10 +1002,7 @@ impl NativePlatform {
         let mut phase_started=Instant::now();
         let mut native_address = d.address.clone();
         if let Ok((address, _)) = self.network.resolve_excluding(&d, profile, &[], cancel) {
-            native_address = address.clone();
-            if address != "127.77.0.2" {
-                d.address = address;
-            }
+            native_address = address;
             d.online = true;
             for a in self.network.discovered_cancelable(&d,cancel) {
                 if d.addresses.len() < 7 && !d.addresses.contains(&a) && a != d.address {
@@ -1069,7 +1066,30 @@ impl NativePlatform {
                                                 serde_json::from_slice::<Value>(&bytes)
                                             {
                                                 if info["ok"] == true {
-                                                    if let Some(address)=info["result"]["transport"]["address"].as_str().filter(|a|rhremote_core::network::transport_id(a).is_some()){if d.addresses.len()<7&&!d.addresses.iter().any(|a|a==address){d.addresses.push(address.into());}}
+                                                    let lan: Vec<String> = info["result"]["lanAddresses"]
+                                                        .as_array()
+                                                        .into_iter()
+                                                        .flatten()
+                                                        .filter_map(Value::as_str)
+                                                        .map(str::to_owned)
+                                                        .collect();
+                                                    let tailscale: Vec<String> = info["result"]["addresses"]
+                                                        .as_array()
+                                                        .into_iter()
+                                                        .flatten()
+                                                        .filter_map(Value::as_str)
+                                                        .map(str::to_owned)
+                                                        .collect();
+                                                    let transport = info["result"]["transport"]["address"].as_str();
+                                                    let (next_primary, next_extras, _) = rhremote_core::network::apply_learned_network(
+                                                        &d.address,
+                                                        &d.addresses,
+                                                        &lan,
+                                                        &tailscale,
+                                                        transport,
+                                                    );
+                                                    d.address = next_primary;
+                                                    d.addresses = next_extras;
                                                 }
                                             }
                                         }
