@@ -23,7 +23,7 @@ final class RhFloatingKeyboard {
     private final Button toggle,imeToggle,doubleClickButton;
     private final LinearLayout bankBar;private final Button simpleTab,fullModeButton;private final List<View> bankTargets=new ArrayList<>();
     private static final Set<String> SIMPLE=new HashSet<>(Arrays.asList("escape","tab","backspace","delete","enter","arrow-up","arrow-left","arrow-down","arrow-right","meta-left","ctrl-left","alt-left","shift-left"));
-    private final Map<String,Button> keys=new LinkedHashMap<>();
+    private final Map<String,ContrastButton> keys=new LinkedHashMap<>();
     private final Map<String,Button> pinnedButtons=new LinkedHashMap<>();
     private final Map<Button,String> draggableIds=new IdentityHashMap<>();
     private final List<String> pinnedShortcuts=new ArrayList<>();
@@ -61,7 +61,9 @@ final class RhFloatingKeyboard {
             shortcutCatalog=RhShortcuts.catalog(context);
         }catch(Exception error){throw new IllegalStateException("Keyboard catalog unavailable",error);}
         for(int i=0;i<catalog.length();i++){
-            JSONObject key=catalog.optJSONObject(i);String id=key.optString("id");Button button=button(context,key.optString("label"),key.optString("description"));button.setTag("floating-key:"+id);
+            JSONObject key=catalog.optJSONObject(i);String id=key.optString("id");ContrastButton button=button(context,key.optString("label"),key.optString("description"));
+            button.shiftLabel=key.optString("shiftLabel");
+            button.setTag("floating-key:"+id);
             button.setOnClickListener(view->{if(canUse(view)&&enabled&&!ime)actions.send("stream.keyboard.press",simple&&id.equals("meta-left")?RhActions.obj("key",id,"tap",true):RhActions.obj("key",id));});keys.put(id,button);table.addView(button,new FrameLayout.LayoutParams(dp(40),dp(40)));
             if(SIMPLE.contains(id))draggableIds.put(button,id);
         }
@@ -316,8 +318,39 @@ final class RhFloatingKeyboard {
         @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
     };}
     private final class ContrastButton extends Button{
+        private String shiftLabel="";
+        private boolean shifted;
+        private final Paint legend=new Paint(Paint.ANTI_ALIAS_FLAG);
         ContrastButton(Context context){super(context);}
+        void showShift(boolean active,String description){
+            if(shiftLabel.isEmpty()||shifted==active)return;
+            shifted=active;
+            setContentDescription(active?description+" · Shift "+shiftLabel:description);
+            invalidate();
+        }
+        private void drawLegend(Canvas canvas,String glyph,boolean upper,boolean active){
+            // Use the same two fixed centers as the desktop keyboard.
+            float x=getWidth()*(upper?.67f:.33f),y=getHeight()*(upper?.36f:.64f);
+            float size=Math.min(dp(18),Math.min(getWidth()*.46f,getHeight()*.54f));
+            legend.setTypeface(getTypeface());
+            legend.setTextAlign(Paint.Align.CENTER);
+            legend.setTextSize(active?size:size*.75f);
+            float baseline=y-(legend.ascent()+legend.descent())/2;
+            legend.setStyle(Paint.Style.STROKE);
+            legend.setStrokeWidth(dp(2));
+            legend.setStrokeJoin(Paint.Join.ROUND);
+            legend.setColor(active?0xff101724:0x76101724);
+            canvas.drawText(glyph,x,baseline,legend);
+            legend.setStyle(Paint.Style.FILL);
+            legend.setColor(active?(upper?0xffffe394:Color.WHITE):0x76ffffff);
+            canvas.drawText(glyph,x,baseline,legend);
+        }
         @Override protected void onDraw(Canvas canvas){
+            if(!shiftLabel.isEmpty()){
+                drawLegend(canvas,getText().toString(),false,!shifted);
+                drawLegend(canvas,shiftLabel,true,shifted);
+                return;
+            }
             android.text.Layout text=getLayout();if(text!=null){
                 android.text.TextPaint paint=getPaint();int color=paint.getColor();Paint.Style style=paint.getStyle();float stroke=paint.getStrokeWidth();
                 int save=canvas.save();canvas.translate(getCompoundPaddingLeft()-getScrollX(),getExtendedPaddingTop()+(getHeight()-getExtendedPaddingTop()-getExtendedPaddingBottom()-text.getHeight())/2f-getScrollY());
@@ -326,17 +359,26 @@ final class RhFloatingKeyboard {
             }super.onDraw(canvas);
         }
     }
-    private Button button(Context context,String label,String description){
-        Button button=new ContrastButton(context);button.setText(label);button.setContentDescription(description);button.setAllCaps(false);button.setMaxLines(1);button.setHorizontallyScrolling(false);button.setGravity(Gravity.CENTER);button.setPadding(dp(2),0,dp(2),0);button.setMinWidth(0);button.setMinimumWidth(0);button.setMinHeight(0);button.setMinimumHeight(0);button.setStateListAnimator(null);button.setElevation(0);button.setFocusable(false);button.setFocusableInTouchMode(false);button.setAutoSizeTextTypeUniformWithConfiguration(8,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);button.setTypeface(button.getTypeface(),Typeface.BOLD);button.setTextColor(Color.WHITE);
+    private ContrastButton button(Context context,String label,String description){
+        ContrastButton button=new ContrastButton(context);button.setText(label);button.setContentDescription(description);button.setAllCaps(false);button.setMaxLines(1);button.setHorizontallyScrolling(false);button.setGravity(Gravity.CENTER);button.setPadding(dp(2),0,dp(2),0);button.setMinWidth(0);button.setMinimumWidth(0);button.setMinHeight(0);button.setMinimumHeight(0);button.setStateListAnimator(null);button.setElevation(0);button.setFocusable(false);button.setFocusableInTouchMode(false);button.setAutoSizeTextTypeUniformWithConfiguration(8,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);button.setTypeface(button.getTypeface(),Typeface.BOLD);button.setTextColor(Color.WHITE);
         StateListDrawable background=new StateListDrawable();background.addState(new int[]{android.R.attr.state_selected},background("#b0294c87"));background.addState(new int[]{android.R.attr.state_pressed},background("#c0294c87"));background.addState(new int[]{},background("#5018202e"));button.setBackground(background);return button;
     }
     boolean enabled(){return enabled;}boolean buttonVisible(){return buttonVisible;}boolean doubleClickButtonVisible(){return doubleClickButtonVisible;}String layoutName(){return simple?"simple":"full";}
-    private void configureLayout(){for(Map.Entry<String,Button> entry:keys.entrySet()){Button key=entry.getValue();FrameLayout target=simple&&SIMPLE.contains(entry.getKey())?simpleLayer:table;if(key.getParent()!=target){((ViewGroup)key.getParent()).removeView(key);target.addView(key,new FrameLayout.LayoutParams(dp(40),dp(40)));}key.setVisibility(View.VISIBLE);key.setTranslationZ(simple?orderOf(entry.getKey()):0f);}}
+    private void configureLayout(){for(Map.Entry<String,ContrastButton> entry:keys.entrySet()){Button key=entry.getValue();FrameLayout target=simple&&SIMPLE.contains(entry.getKey())?simpleLayer:table;if(key.getParent()!=target){((ViewGroup)key.getParent()).removeView(key);target.addView(key,new FrameLayout.LayoutParams(dp(40),dp(40)));}key.setVisibility(View.VISIBLE);key.setTranslationZ(simple?orderOf(entry.getKey()):0f);}}
     void setLayout(String name){if(!name.equals("full")&&!name.equals("simple"))throw new IllegalArgumentException("layout must be full or simple");cancelActiveTouch();simple=name.equals("simple");configureLayout();layer.getContext().getSharedPreferences("rhremote.global",0).edit().putString("keyboardLayout",name).apply();refresh();}
     void setEnabled(boolean value){if(enabled!=value)cancelActiveTouch();enabled=value;refresh();}
     void setButtonVisible(boolean value){if(buttonVisible!=value)cancelActiveTouch();buttonVisible=value;layer.getContext().getSharedPreferences("rhremote.global",0).edit().putBoolean("hideKeyboardButton",!value).apply();refresh();}
     void setDoubleClickButtonVisible(boolean value){if(doubleClickButtonVisible!=value)cancelActiveTouch();doubleClickButtonVisible=value;layer.getContext().getSharedPreferences("rhremote.global",0).edit().putBoolean("showDoubleClickButton",value).apply();refresh();}
-    void modifiers(Collection<String> selected){for(int i=0;i<catalog.length();i++){JSONObject key=catalog.optJSONObject(i);keys.get(key.optString("id")).setSelected(!key.optString("modifier").isEmpty()&&selected.contains(key.optString("modifier")));}}
+    void modifiers(Collection<String> selected){
+        boolean shifted=selected.contains("shift");
+        for(int i=0;i<catalog.length();i++){
+            JSONObject key=catalog.optJSONObject(i);
+            ContrastButton button=keys.get(key.optString("id"));
+            String modifier=key.optString("modifier");
+            button.setSelected(!modifier.isEmpty()&&selected.contains(modifier));
+            button.showShift(shifted,key.optString("description"));
+        }
+    }
     void update(boolean ready,boolean obscured){update(ready,obscured,false);}
     void update(boolean ready,boolean obscured,boolean ime){if(this.ready!=ready||this.obscured!=obscured||this.ime!=ime)cancelActiveTouch();this.ready=ready;this.obscured=obscured;this.ime=ime;refresh();}
     private void refresh(){
@@ -443,7 +485,7 @@ final class RhFloatingKeyboard {
     void reveal(String id){if(simple){if(!SIMPLE.contains(id))throw new IllegalStateException("Switch to the full keyboard to reveal this key");return;}Button key=keys.get(id);if(key==null)throw new IllegalArgumentException("unknown keyboard key");horizontal.scrollTo(Math.max(0,key.getLeft()-(horizontal.getWidth()-key.getWidth())/2),0);vertical.scrollTo(0,Math.max(0,key.getTop()-(vertical.getHeight()-key.getHeight())/2));}
     private Rect bounds(View view){Rect r=new Rect();view.getDrawingRect(r);layer.offsetDescendantRectToMyCoords(view,r);return r;}
     JSONObject state(){JSONArray positionsArr=new JSONArray();boolean visible=layer.getVisibility()==View.VISIBLE&&(simple?simpleLayer:vertical).getVisibility()==View.VISIBLE;
-        for(Map.Entry<String,Button> entry:keys.entrySet()){Button key=entry.getValue();Rect r=bounds(key),clip=bounds(vertical);boolean showing=visible&&key.getVisibility()==View.VISIBLE&&(simple?SIMPLE.contains(entry.getKey()):Rect.intersects(r,clip));positionsArr.put(RhActions.obj("id",entry.getKey(),"visible",showing,"selected",key.isSelected(),"x",r.left,"y",r.top,"width",r.width(),"height",r.height()));}
+        for(Map.Entry<String,ContrastButton> entry:keys.entrySet()){Button key=entry.getValue();Rect r=bounds(key),clip=bounds(vertical);boolean showing=visible&&key.getVisibility()==View.VISIBLE&&(simple?SIMPLE.contains(entry.getKey()):Rect.intersects(r,clip));positionsArr.put(RhActions.obj("id",entry.getKey(),"visible",showing,"selected",key.isSelected(),"x",r.left,"y",r.top,"width",r.width(),"height",r.height()));}
         Rect r=bounds(toggle),ir=bounds(imeToggle),dr=bounds(doubleClickButton);return RhActions.obj("dragFeedback",dragFeedback.state(),"enabled",enabled,"layout",layoutName(),"visible",visible,"ready",ready,"buttonVisible",buttonVisible,"doubleClickButtonVisible",doubleClickButtonVisible,"backgroundAlpha",80,"contrast","dual-outline","backgroundSampling",false,"presentation",presentation,"horizontalScrollable",table.getWidth()>horizontal.getWidth(),"scrollable",table.getHeight()>vertical.getHeight(),"toggle",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&toggle.getVisibility()==View.VISIBLE,"x",r.left,"y",r.top,"width",r.width(),"height",r.height()),"imeToggle",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&imeToggle.getVisibility()==View.VISIBLE,"x",ir.left,"y",ir.top,"width",ir.width(),"height",ir.height()),"doubleClickButton",RhActions.obj("visible",layer.getVisibility()==View.VISIBLE&&doubleClickButton.getVisibility()==View.VISIBLE,"x",dr.left,"y",dr.top,"width",dr.width(),"height",dr.height()),"pinnedShortcuts",new JSONArray(pinnedShortcuts),"buttonPositions",positionsJson(),"keys",positionsArr);
     }
     void dispose(){if(disposed)return;cancelActiveTouch();disposed=true;dragFeedback.setCallback(null);ViewCompat.setOnApplyWindowInsetsListener(layer,null);ViewCompat.setWindowInsetsAnimationCallback(layer,null);parent.removeOnLayoutChangeListener(layoutListener);parent.removeView(layer);}

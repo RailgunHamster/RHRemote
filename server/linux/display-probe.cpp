@@ -85,8 +85,10 @@ int main() {
       XRRFreeCrtcInfo(crtc);
     XRRFreeOutputInfo(info);
   }
-  std::printf("],\"capabilities\":{\"window\":false,\"virtual\":%s}}\n",
-              owned_json);
+  int opcode, event, error;
+  const bool xtest = XQueryExtension(display, "XTEST", &opcode, &event, &error);
+  std::printf("],\"capabilities\":{\"window\":false,\"virtual\":%s,\"xtest\":%s}}\n",
+              owned_json, xtest ? "true" : "false");
   XRRFreeScreenResources(resources);
   XCloseDisplay(display);
   return 0;

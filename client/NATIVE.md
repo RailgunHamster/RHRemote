@@ -5,6 +5,7 @@
 | 平台 | 原生界面 / 串流 | 固定上游 |
 | --- | --- | --- |
 | Windows | Rust + Slint / 既有 Moonlight Qt 接收、解码与 SDL 呈现 | Moonlight Qt v6.1.0，`f786e94c7b2f943e24e65d7d74deb539b827fc84` |
+| [Ubuntu 24.04 amd64 / X11](../docs/LINUX.md) | Rust + Slint / Moonlight Qt、FFmpeg、SDL | Moonlight Qt v6.1.0，与 Windows 使用同一提交和桌面补丁 |
 | Android | Android 原生 View / MediaCodec 硬件解码与原生 Surface | Moonlight Android v12.2，`b48494cb96bff23d8886c4775cc4f39a1075495d` |
 
 `windows/overlay` 与 `android/overlay` 是本项目维护的源文件；`tools/prepare-*.ps1` 记录对固定上游的集成修改，反复准备会从首次备份的上游文件生成，避免补丁重复叠加。所有界面、主机设置存储与触控代码保存在仓库中。

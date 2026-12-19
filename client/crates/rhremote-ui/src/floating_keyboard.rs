@@ -116,7 +116,17 @@ fn scene(width:f32,height:f32,state:&Value)->Vec<Key>{
 }
 pub(crate) fn model(keys:&[Key])->ModelRc<crate::KeyboardKey>{
     let full_keyboard=keys.len()>60;
-    ModelRc::new(VecModel::from(keys.iter().map(|key|crate::KeyboardKey{id:key.id.into(),label:key.label.into(),description:key.description.into(),action:key.action.into(),argument:key.argument.into(),chosen:key.selected,x:key.x,y:key.y,width:key.width,height:key.height,draggable:!full_keyboard}).collect::<Vec<_>>()))
+    let shifted = keys.iter().any(|key| key.selected && matches!(key.id, "shift-left" | "shift-right"));
+    ModelRc::new(VecModel::from(keys.iter().map(|key| {
+        let hint = rhremote_core::keyboard::key(key.id)
+            .map(|source| source.shift_label.as_str()).unwrap_or_default();
+        crate::KeyboardKey {
+            id:key.id.into(), label:key.label.into(), shift_label:hint.into(),
+            shifted:shifted && !hint.is_empty(), description:key.description.into(),
+            action:key.action.into(), argument:key.argument.into(), chosen:key.selected,
+            x:key.x, y:key.y, width:key.width, height:key.height, draggable:!full_keyboard,
+        }
+    }).collect::<Vec<_>>()))
 }
 
 pub(crate) fn follow(window:&crate::FloatingKeyboardWindow,state:&Value,previous:&Value)->Value{
@@ -216,6 +226,28 @@ impl Feedback {
 #[cfg(test)]mod tests{
     use super::*;
     fn state()->Value{json!({"floatingKeyboard":true,"floatingKeyboardSession":5,"floatingKeyboardRequest":1,"streaming":true,"statistics":{"firstFrame":true,"streamProcessId":42}})}
+    #[test]
+    fn shift_legends_follow_both_shift_keys_and_reset_without_changing_actions() {
+        use slint::Model;
+        let mut s = state();
+        for (modifiers, shifted) in [(json!([]),false), (json!(["ctrl","shift"]),true), (json!(["ctrl"]),false)] {
+            s["keyboardModifiers"] = modifiers;
+            let keys = model(&scene(640.,240.,&s));
+            let find = |id:&str| keys.iter().find(|k| k.id == id).unwrap();
+            assert_eq!(keys.iter().filter(|k| !k.shift_label.is_empty()).count(),47);
+            for id in ["shift-left","shift-right"] { assert_eq!(find(id).chosen,shifted); }
+            for (id,base,hint) in [("digit-1","1","!"), ("a","a","A"), ("slash","/","?")] {
+                let k = find(id);
+                assert_eq!(k.label,base);
+                assert_eq!(k.shift_label,hint);
+                assert_eq!(k.shifted,shifted);
+                assert_eq!(k.argument,id);
+                assert!(!k.chosen);
+            }
+            assert!(find("num-1").shift_label.is_empty());
+            assert!(!find("num-1").shifted);
+        }
+    }
     #[test]fn missing_window_feedback_waits_and_does_not_carry_between_attempts(){
         let mut feedback=Feedback::default();let mut state=state();let t=std::time::Instant::now();let local=json!({"visible":false,"reason":"native-window-unavailable"});
         assert_eq!(feedback.report(&state,&local,t)["feedbackCode"],"");

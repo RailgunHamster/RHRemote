@@ -22,8 +22,11 @@ try{
  if(-not $state -or -not $state.updates.managed){throw 'Packaged app did not detect its Velopack manifest'}
  if($state.updates.currentVersion-ne$expectedVersion-or$state.updates.installedVersion-ne$expectedVersion){throw 'Compiled and installed Windows versions differ from the update feed'}
  if($state.uiRendering.renderer-ne'software'){throw 'Default Windows package is not using the software control UI'}
- $null=& (Join-Path $PSScriptRoot 'Invoke-RHRemoteAction.ps1') -Port 48755 -Action 'device.add.submit' -Arguments @{address='192.168.0.104'}
- $state=State;$device=@($state.devices|Where-Object name -eq 'winserver');if($device.Count -ne 1 -or -not $device[0].online -or $device[0].paired){throw 'Packaged native adapter did not probe a fresh unpaired winserver'}
+ $null=& (Join-Path $PSScriptRoot 'Invoke-RHRemoteAction.ps1') -Port 48755 -Action 'device.add.open'
+ $null=& (Join-Path $PSScriptRoot 'Invoke-RHRemoteAction.ps1') -Port 48755 -Action 'device.add.submit' -Arguments @{address='winserver'}
+ $deadline=(Get-Date).AddSeconds(30)
+ do{Start-Sleep -Milliseconds 250;$state=State;$device=@($state.devices|Where-Object name -eq 'winserver')}while(-not $device.Count -and (Get-Date)-lt $deadline)
+ if($device.Count -ne 1 -or -not $device[0].online -or $device[0].paired){throw 'Packaged native adapter did not probe a fresh unpaired winserver'}
  $result=[ordered]@{result='PASS';private_configuration_excluded=$true;velopack_managed=$state.updates.managed;compiled_version=$state.updates.currentVersion;installed_version=$state.updates.installedVersion;ui_renderer=$state.uiRendering.renderer;fresh_host_probe=$true;directory=$root;uiSha256=(Get-FileHash -LiteralPath (Join-Path $application 'RHRemote.exe') -Algorithm SHA256).Hash;nativeSha256=(Get-FileHash -LiteralPath (Join-Path $application 'engine/RHRemote.exe') -Algorithm SHA256).Hash}
  if($CheckOnlineUpdates){
   $deadline=(Get-Date).AddSeconds(60);do{$state=State;if(-not $state.updatesBusy){break};Start-Sleep -Milliseconds 300}while((Get-Date)-lt $deadline)

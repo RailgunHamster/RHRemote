@@ -2,6 +2,6 @@
 Type=Application
 Name=RHRemote-Sunshine
 Exec=rhremote-server open
-Icon=rhremote
+Icon=rhremote-server
 Terminal=false
 Categories=Network;RemoteAccess;

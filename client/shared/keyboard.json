@@ -202,6 +202,7 @@
   {
     "id": "backtick",
     "label": "`",
+    "shiftLabel": "~",
     "description": "backtick",
     "code": 192,
     "row": 1,
@@ -212,6 +213,7 @@
   {
     "id": "digit-1",
     "label": "1",
+    "shiftLabel": "!",
     "description": "digit-1",
     "code": 49,
     "row": 1,
@@ -222,6 +224,7 @@
   {
     "id": "digit-2",
     "label": "2",
+    "shiftLabel": "@",
     "description": "digit-2",
     "code": 50,
     "row": 1,
@@ -232,6 +235,7 @@
   {
     "id": "digit-3",
     "label": "3",
+    "shiftLabel": "#",
     "description": "digit-3",
     "code": 51,
     "row": 1,
@@ -242,6 +246,7 @@
   {
     "id": "digit-4",
     "label": "4",
+    "shiftLabel": "$",
     "description": "digit-4",
     "code": 52,
     "row": 1,
@@ -252,6 +257,7 @@
   {
     "id": "digit-5",
     "label": "5",
+    "shiftLabel": "%",
     "description": "digit-5",
     "code": 53,
     "row": 1,
@@ -262,6 +268,7 @@
   {
     "id": "digit-6",
     "label": "6",
+    "shiftLabel": "^",
     "description": "digit-6",
     "code": 54,
     "row": 1,
@@ -272,6 +279,7 @@
   {
     "id": "digit-7",
     "label": "7",
+    "shiftLabel": "&",
     "description": "digit-7",
     "code": 55,
     "row": 1,
@@ -282,6 +290,7 @@
   {
     "id": "digit-8",
     "label": "8",
+    "shiftLabel": "*",
     "description": "digit-8",
     "code": 56,
     "row": 1,
@@ -292,6 +301,7 @@
   {
     "id": "digit-9",
     "label": "9",
+    "shiftLabel": "(",
     "description": "digit-9",
     "code": 57,
     "row": 1,
@@ -302,6 +312,7 @@
   {
     "id": "digit-0",
     "label": "0",
+    "shiftLabel": ")",
     "description": "digit-0",
     "code": 48,
     "row": 1,
@@ -312,6 +323,7 @@
   {
     "id": "minus",
     "label": "−",
+    "shiftLabel": "_",
     "description": "minus",
     "code": 189,
     "row": 1,
@@ -322,6 +334,7 @@
   {
     "id": "equals",
     "label": "=",
+    "shiftLabel": "+",
     "description": "equals",
     "code": 187,
     "row": 1,
@@ -351,7 +364,8 @@
   },
   {
     "id": "q",
-    "label": "Q",
+    "label": "q",
+    "shiftLabel": "Q",
     "description": "q",
     "code": 81,
     "row": 2,
@@ -361,7 +375,8 @@
   },
   {
     "id": "w",
-    "label": "W",
+    "label": "w",
+    "shiftLabel": "W",
     "description": "w",
     "code": 87,
     "row": 2,
@@ -371,7 +386,8 @@
   },
   {
     "id": "e",
-    "label": "E",
+    "label": "e",
+    "shiftLabel": "E",
     "description": "e",
     "code": 69,
     "row": 2,
@@ -381,7 +397,8 @@
   },
   {
     "id": "r",
-    "label": "R",
+    "label": "r",
+    "shiftLabel": "R",
     "description": "r",
     "code": 82,
     "row": 2,
@@ -391,7 +408,8 @@
   },
   {
     "id": "t",
-    "label": "T",
+    "label": "t",
+    "shiftLabel": "T",
     "description": "t",
     "code": 84,
     "row": 2,
@@ -401,7 +419,8 @@
   },
   {
     "id": "y",
-    "label": "Y",
+    "label": "y",
+    "shiftLabel": "Y",
     "description": "y",
     "code": 89,
     "row": 2,
@@ -411,7 +430,8 @@
   },
   {
     "id": "u",
-    "label": "U",
+    "label": "u",
+    "shiftLabel": "U",
     "description": "u",
     "code": 85,
     "row": 2,
@@ -421,7 +441,8 @@
   },
   {
     "id": "i",
-    "label": "I",
+    "label": "i",
+    "shiftLabel": "I",
     "description": "i",
     "code": 73,
     "row": 2,
@@ -431,7 +452,8 @@
   },
   {
     "id": "o",
-    "label": "O",
+    "label": "o",
+    "shiftLabel": "O",
     "description": "o",
     "code": 79,
     "row": 2,
@@ -441,7 +463,8 @@
   },
   {
     "id": "p",
-    "label": "P",
+    "label": "p",
+    "shiftLabel": "P",
     "description": "p",
     "code": 80,
     "row": 2,
@@ -452,6 +475,7 @@
   {
     "id": "bracket-left",
     "label": "[",
+    "shiftLabel": "{",
     "description": "bracket-left",
     "code": 219,
     "row": 2,
@@ -462,6 +486,7 @@
   {
     "id": "bracket-right",
     "label": "]",
+    "shiftLabel": "}",
     "description": "bracket-right",
     "code": 221,
     "row": 2,
@@ -472,6 +497,7 @@
   {
     "id": "backslash",
     "label": "\\",
+    "shiftLabel": "|",
     "description": "backslash",
     "code": 220,
     "row": 2,
@@ -491,7 +517,8 @@
   },
   {
     "id": "a",
-    "label": "A",
+    "label": "a",
+    "shiftLabel": "A",
     "description": "a",
     "code": 65,
     "row": 3,
@@ -501,7 +528,8 @@
   },
   {
     "id": "s",
-    "label": "S",
+    "label": "s",
+    "shiftLabel": "S",
     "description": "s",
     "code": 83,
     "row": 3,
@@ -511,7 +539,8 @@
   },
   {
     "id": "d",
-    "label": "D",
+    "label": "d",
+    "shiftLabel": "D",
     "description": "d",
     "code": 68,
     "row": 3,
@@ -521,7 +550,8 @@
   },
   {
     "id": "f",
-    "label": "F",
+    "label": "f",
+    "shiftLabel": "F",
     "description": "f",
     "code": 70,
     "row": 3,
@@ -531,7 +561,8 @@
   },
   {
     "id": "g",
-    "label": "G",
+    "label": "g",
+    "shiftLabel": "G",
     "description": "g",
     "code": 71,
     "row": 3,
@@ -541,7 +572,8 @@
   },
   {
     "id": "h",
-    "label": "H",
+    "label": "h",
+    "shiftLabel": "H",
     "description": "h",
     "code": 72,
     "row": 3,
@@ -551,7 +583,8 @@
   },
   {
     "id": "j",
-    "label": "J",
+    "label": "j",
+    "shiftLabel": "J",
     "description": "j",
     "code": 74,
     "row": 3,
@@ -561,7 +594,8 @@
   },
   {
     "id": "k",
-    "label": "K",
+    "label": "k",
+    "shiftLabel": "K",
     "description": "k",
     "code": 75,
     "row": 3,
@@ -571,7 +605,8 @@
   },
   {
     "id": "l",
-    "label": "L",
+    "label": "l",
+    "shiftLabel": "L",
     "description": "l",
     "code": 76,
     "row": 3,
@@ -582,6 +617,7 @@
   {
     "id": "semicolon",
     "label": ";",
+    "shiftLabel": ":",
     "description": "semicolon",
     "code": 186,
     "row": 3,
@@ -592,6 +628,7 @@
   {
     "id": "quote",
     "label": "'",
+    "shiftLabel": "\"",
     "description": "quote",
     "code": 222,
     "row": 3,
@@ -622,7 +659,8 @@
   },
   {
     "id": "z",
-    "label": "Z",
+    "label": "z",
+    "shiftLabel": "Z",
     "description": "z",
     "code": 90,
     "row": 4,
@@ -632,7 +670,8 @@
   },
   {
     "id": "x",
-    "label": "X",
+    "label": "x",
+    "shiftLabel": "X",
     "description": "x",
     "code": 88,
     "row": 4,
@@ -642,7 +681,8 @@
   },
   {
     "id": "c",
-    "label": "C",
+    "label": "c",
+    "shiftLabel": "C",
     "description": "c",
     "code": 67,
     "row": 4,
@@ -652,7 +692,8 @@
   },
   {
     "id": "v",
-    "label": "V",
+    "label": "v",
+    "shiftLabel": "V",
     "description": "v",
     "code": 86,
     "row": 4,
@@ -662,7 +703,8 @@
   },
   {
     "id": "b",
-    "label": "B",
+    "label": "b",
+    "shiftLabel": "B",
     "description": "b",
     "code": 66,
     "row": 4,
@@ -672,7 +714,8 @@
   },
   {
     "id": "n",
-    "label": "N",
+    "label": "n",
+    "shiftLabel": "N",
     "description": "n",
     "code": 78,
     "row": 4,
@@ -682,7 +725,8 @@
   },
   {
     "id": "m",
-    "label": "M",
+    "label": "m",
+    "shiftLabel": "M",
     "description": "m",
     "code": 77,
     "row": 4,
@@ -693,6 +737,7 @@
   {
     "id": "comma",
     "label": ",",
+    "shiftLabel": "<",
     "description": "comma",
     "code": 188,
     "row": 4,
@@ -703,6 +748,7 @@
   {
     "id": "period",
     "label": ".",
+    "shiftLabel": ">",
     "description": "period",
     "code": 190,
     "row": 4,
@@ -713,6 +759,7 @@
   {
     "id": "slash",
     "label": "/",
+    "shiftLabel": "?",
     "description": "slash",
     "code": 191,
     "row": 4,

@@ -1,18 +1,19 @@
 # Ubuntu 支持
 
-当前目标是 Ubuntu 24.04 amd64 的 X11 会话，包含 RHRemote-Moonlight 客户端和 RHRemote-Sunshine 服务端。Wayland、Ubuntu 20.04 和 ARM 不在本轮二进制兼容范围内。
+支持 Ubuntu 24.04 amd64 的 X11 会话，包含 RHRemote-Moonlight 客户端和 RHRemote-Sunshine 服务端。可以只安装一端，也可以在同一台机器上安装两端，分别访问其他电脑。Wayland、其他发行版和 ARM 尚未验证。
 
 ## 安装
 
-下载对应的 `.deb` 与同目录的 `SHA256SUMS.txt`，核对校验值，然后安装需要的一端，也可以同时安装两端：
+在构建产物目录中核对校验值。下面用当前源码版本 0.2.46 举例，按需选择其中一个安装包，或一起安装。
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
-sudo apt install ./rhremote-client_0.2.15_ubuntu24.04_amd64.deb
-sudo apt install ./rhremote-server_0.2.15_ubuntu24.04_amd64.deb
+sudo apt install ./rhremote-client_0.2.46_ubuntu24.04_amd64.deb ./rhremote-server_0.2.46_ubuntu24.04_amd64.deb
 ```
 
 客户端从应用菜单的 **RHRemote-Moonlight** 启动，或运行 `rhremote`。Ubuntu 软件包通过 `apt install ./新版.deb` 覆盖升级，保留用户配置；此安装方式没有接入 Velopack AppImage 自动替换。
+
+在客户端添加另一台主机的 IP 地址，选择配对，在主机管理网页的 PIN 页面确认对应请求并输入客户端显示的 PIN。连接前可在设备设置中选择解码器和编码格式。没有硬件加速时，建议先用 H.264、软件解码、1280×720、30 FPS 测试。
 
 WebDAV 密码使用登录会话的 Secret Service 密钥环。自定义 Openbox 等桌面会话需要启动并解锁兼容的密钥环；客户端软件包已包含 gnome-keyring 依赖。
 
@@ -25,12 +26,17 @@ WebDAV 密码使用登录会话的 Secret Service 密钥环。自定义 Openbox 
 ```sh
 rhremote-server start
 rhremote-server status
-rhremote-server enable   # 当前桌面会话自动启动
+rhremote-server enable   # 随 systemd 图形会话启动
 rhremote-server stop
+rhremote-server disable  # 停止并关闭自启动
 journalctl --user -u rhremote-sunshine -n 50
 ```
 
-服务端配置使用 `~/.config/sunshine`，客户端使用 `${XDG_CONFIG_HOME:-$HOME/.config}/rhremote`。已有 Sunshine 配置不会被初始化模板覆盖。需要自定义服务端配置目录时，在启动前设置绝对路径 `RHREMOTE_SUNSHINE_CONFIG`。安装不会自动停止其他 Sunshine 实例；默认端口已经占用时，应先处理已有实例。
+服务端和客户端默认分别使用 `${XDG_CONFIG_HOME:-$HOME/.config}/sunshine` 和 `${XDG_CONFIG_HOME:-$HOME/.config}/rhremote`，忽略相对路径的 XDG 覆盖值。启动器保留原有配置和配对，统一服务在运行时指定 X11 捕获。安装不会自动停止其他 Sunshine 实例。请先处理端口冲突，客户端需要能访问 Sunshine 串流端口以及配对扩展接口 47995。
+
+切换服务端配置目录前先执行 `rhremote-server stop`。用 `RHREMOTE_SUNSHINE_CONFIG="/绝对路径" rhremote-server enable` 选择并保存目录，重新登录后沿用。目录选择记录位于 `~/.config/rhremote-server/directory.json`。只运行 `start` 时不会改写记录。自定义路径不能含有 `#`、`=` 或换行。
+
+服务端优先使用 `/dev/uinput`。当普通桌面用户没有读写权限时，如果 X11 服务器开启了 XTEST 扩展，键鼠会自动使用 XTEST。此时没有原生触控和手柄保证。两者都不可用时，请确认已登录 Xorg 并检查设备权限。仅靠 XWayland 不能启动服务端。
 
 ## 无桌面 Ubuntu Server 的独立桌面
 
@@ -54,6 +60,33 @@ rhremote-server enable
 
 X11 半透明效果需要桌面合成器；本轮在 Openbox + picom 中核对了窗口透明度与输入区域。没有合成器时，按键形状和空白区域穿透仍有效，透明度由桌面环境决定。
 
-## 当前验证记录
+## 从源码构建
 
-执行记录存放于专用测试目录 `D:\RHRemoteTools\linux-ubuntu-20261101`。仅将已实际通过的连接、按键、恢复与安装结果写入最终验收记录；编译成功不等同于串流或硬件加速通过。软件编解码虚拟机上的验证不替代 Intel / AMD / NVIDIA 实体 GPU 验证。
+在 Ubuntu 24.04 amd64 的 Linux 文件系统中检出代码。需要 Rust 1.92.0、PowerShell 7（`pwsh`）和 Node.js 22.22.0（含 npm）。PowerShell 用于复用固定版本 Moonlight Qt 的桌面集成补丁。其余依赖与构建命令如下。
+
+```bash
+sudo apt-get update
+sudo apt-get install --no-install-recommends $(cat tools/ubuntu-build-deps.txt)
+python3 -m venv .deps/ubuntu-cmake
+.deps/ubuntu-cmake/bin/pip install cmake==4.3.0
+export PATH="$PWD/.deps/ubuntu-cmake/bin:$PATH"
+rustup toolchain install 1.92.0 --profile minimal
+git submodule update --init --recursive --depth 1 --jobs 4 -- \
+  server/sunshine/third-party/{glad,libdisplaydevice,libvirtualhid,lizardbyte-common,moonlight-common-c,Simple-Web-Server}
+bash tools/build-linux.sh
+```
+
+脚本从客户端 Cargo 清单读取版本，在 `dist/ubuntu-<版本>/` 生成两个安装包、`SHA256SUMS.txt` 和 `packages.json`。构建不会安装或启动服务。默认最多同时运行 8 个编译任务，可用 `JOBS=3 bash tools/build-linux.sh dist/ubuntu-local` 降低内存占用并指定新目录。已有输出目录不会被覆盖。Moonlight Qt 独立检出到 `target/ubuntu-x11/`，请勿在此目录维护源码改动。Sunshine 采用仓库源码、X11 捕获和 VA-API 支持，FFmpeg 下载文件由 SHA-256 固定。
+
+## 验证
+
+[Ubuntu 工作流](../.github/workflows/ubuntu.yml) 在 Ubuntu 24.04 构建、安装并测试两端。手工复测时，在专用测试机上安装两个包后运行以下命令。最后一条在独立网络命名空间里启用回环接口，然后以普通用户身份启动测试。
+
+```bash
+sudo apt-get install xvfb xauth x11-utils dbus-x11 fonts-noto-cjk
+python3 tools/test-linux-launcher.py
+cargo test --locked -p rhremote-core -p rhremote-host -p rhremote-ui
+sudo unshare --net bash -c 'ip link set lo up && exec runuser -u "$1" -- dbus-run-session -- python3 tools/test-linux-stream.py' _ "$USER"
+```
+
+串流测试要求测试用户不能写入 `/dev/uinput`，以便验证 XTEST 回退。脚本使用临时用户目录、临时配对身份和两个独立的 Xvfb 显示会话，直接运行 `rhremote-server run`，检查设备添加、配对、H.264 软件首帧、方向键按下与松开、Shift+1 输出感叹号并恢复普通数字、主动断开和正常退出。它不验证系统登录自启、物理设备输入、硬件加速、声音或跨机网络表现。旧版实机与虚拟机记录见[Ubuntu 与悬浮按键验收](../design/UBUNTU-AND-FLOATING-KEYBOARD-20261102.md)。

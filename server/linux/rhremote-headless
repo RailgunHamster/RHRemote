@@ -85,8 +85,10 @@ EndSection
     os.chown(desktop,user.pw_uid,user.pw_gid)
     override.write_text("[Unit]\nPartOf=\nRequires=rhremote-headless-desktop.service\nAfter=rhremote-headless-desktop.service\n[Service]\nEnvironment=DISPLAY=:"+str(args.display)+"\nEnvironment=XAUTHORITY="+quote(authority)+"\nEnvironment=XDG_SESSION_TYPE=x11\nEnvironment=RHREMOTE_HEADLESS=1\n[Install]\nWantedBy=default.target\n")
     os.chown(override,user.pw_uid,user.pw_gid)
-    run(["usermod","-aG","input",args.user]);run(["modprobe","uinput"])
-    run(["setfacl","-m","u:"+args.user+":rw","/dev/uinput"])
+    subprocess.run(["modprobe","uinput"], check=False)
+    if Path("/dev/uinput").exists():
+        run(["usermod","-aG","input",args.user])
+        run(["setfacl","-m","u:"+args.user+":rw","/dev/uinput"])
     run(["loginctl","enable-linger",args.user]);run(["systemctl","daemon-reload"]);run(["systemctl","enable","--now",unit])
     environment=["runuser","-u",args.user,"--","env","XDG_RUNTIME_DIR=/run/user/"+str(user.pw_uid),"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/"+str(user.pw_uid)+"/bus","DISPLAY=:"+str(args.display),"XAUTHORITY="+str(authority)]
     ready=False

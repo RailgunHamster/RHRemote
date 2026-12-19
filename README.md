@@ -18,11 +18,11 @@ RHRemote 同时维护远程桌面客户端 **RHRemote-Moonlight** 和主机端 *
 
 Windows 使用 `RHRemote-win-Setup.exe` 安装，或解压 Portable.zip 后运行。Android 使用 arm64-v8a APK，包名为 `com.rhremote.client`，可与原版 Moonlight 并存。升级保留同一应用身份和签名，不要先卸载。
 
-当前 Windows / Android 正式版为 v0.2.22，默认从 CNB 更新，可在“设置 → 更新 → 首选更新源”选择 GitHub；首选源失败时自动尝试另一来源。Ubuntu 使用 `.deb` 手动覆盖升级。Windows 左侧直接显示设备列表，右侧显示详情或设置，并支持同时打开不同服务器的独立远程窗口（[多会话说明](docs/WINDOWS-MULTISESSION.md)）；Android 按可用宽度切换分栏或列表／详情页面。Android 沿用已有签名，Windows 尚无代码签名证书。待验收项见 [TODO](TODO.md)。
+当前 Windows / Android 正式版为 v0.2.46，默认从 CNB 更新，可在“设置 → 更新 → 首选更新源”选择 GitHub；首选源失败时自动尝试另一来源。Ubuntu 使用 `.deb` 手动覆盖升级。Windows 左侧直接显示设备列表，右侧显示详情或设置，并支持同时打开不同服务器的独立远程窗口（[多会话说明](docs/WINDOWS-MULTISESSION.md)）；Android 按可用宽度切换分栏或列表／详情页面。Android 沿用已有签名，Windows 尚无代码签名证书。待验收项见 [TODO](TODO.md)。
 
 后续版本只维护 CNB 和 GitHub。共享目录仅保留一套支持在线更新的 Windows / Android 首次安装包，不再逐版复制或保存预览包，见[发布渠道与共享目录规则](docs/CNB-RELEASES.md#发布渠道与共享目录)。
 
-串流中打开顶部 **控制 → 悬浮键盘**，可显示沿屏幕边缘排列的半透明按键：方向键在右下，Tab / Shift+Tab 在左侧，Esc、Backspace、Del、Enter 在边缘，空白区域允许操作远程画面。开关默认关闭，支持 Windows、Android 与 X11 客户端。
+串流中打开顶部 **控制 → 悬浮键盘**，可显示沿屏幕边缘排列的半透明按键：方向键在右下，Tab / Shift+Tab 在左侧，Esc、Backspace、Del、Enter 在边缘，空白区域允许操作远程画面。开关默认关闭，支持 Windows、Android 与 X11 客户端。完整键盘的字母、数字和标点键在右上角预览 Shift 字符。点选任一 Shift 后预览高亮，发送一个按键或再次点选 Shift 后恢复。提示按美式键盘布局显示，实际输入由远端布局和输入法决定。
 
 开发中的快捷键与屏幕切换支持 Windows / Android：Ctrl+Alt+Delete、Ctrl+Alt+方向键、Alt+Tab、任务管理器、常见编辑快捷键，以及 Win+Shift+左／右移动远程窗口。Windows 控制栏悬浮在串流窗口顶部，可收起为小开关；Android 顶部固定开关展开“操作 / 屏幕 / 声音”分类面板，按钮按宽度排列为两列或三列，长内容纵向滚动。每个操作都有对应动作接口。
 
@@ -48,6 +48,8 @@ Windows 和 Android 客户端在建立连接时读取本地屏幕当前的像素
 ```
 
 脚本默认使用开发环境路径；可通过 SourceDir、QtDir 等参数指定已有上游源码和依赖目录。
+
+Ubuntu 24.04 amd64 请先[准备 Linux 构建依赖](docs/LINUX.md#从源码构建)，再运行 `bash tools/build-linux.sh`。两个安装包位于 `dist/ubuntu-<版本>/`。在 Xorg 会话中，客户端运行 `rhremote`，服务端运行 `rhremote-server open`。
 
 产品按钮与本地 HTTP API 使用同一个操作分发器，见 [API 与同步协议](design/API.md)。测试模式记录连接各阶段及逐帧元数据，见 [Statistics](design/STATISTICS.md)。诊断数据、真实设备快照、账号、配对证书、私钥与令牌不属于源码或发布包。
 

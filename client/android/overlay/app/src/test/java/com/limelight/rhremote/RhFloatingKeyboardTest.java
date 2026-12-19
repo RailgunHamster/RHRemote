@@ -22,6 +22,23 @@ public final class RhFloatingKeyboardTest {
     Button key(String id){Button key=root.findViewWithTag("floating-key:"+id);assertNotNull(id,key);return key;}
     Rect bounds(View key){Rect r=new Rect();key.getDrawingRect(r);root.offsetDescendantRectToMyCoords(key,r);return r;}
     @After public void cleanup(){if(keyboard!=null)keyboard.dispose();}
+    @Test public void shiftPreviewsFollowOneShotStateWithoutChangingTargets()throws Exception{
+        setup(840,560);
+        Rect before=bounds(key("digit-1"));
+        String normal=key("digit-1").getContentDescription().toString();
+        String numpad=key("num-1").getContentDescription().toString();
+        keyboard.modifiers(Arrays.asList("ctrl","shift"));layout();
+        assertTrue(key("shift-left").isSelected()&&key("shift-right").isSelected());
+        assertEquals(normal+" · Shift !",key("digit-1").getContentDescription());
+        assertTrue(key("a").getContentDescription().toString().endsWith("Shift A"));
+        assertTrue(key("slash").getContentDescription().toString().endsWith("Shift ?"));
+        assertEquals(numpad,key("num-1").getContentDescription());
+        assertEquals(before,bounds(key("digit-1")));
+        assertFalse(key("digit-1").isSelected());
+        keyboard.modifiers(Collections.singleton("ctrl"));
+        assertEquals(normal,key("digit-1").getContentDescription());
+        assertTrue(actions.isEmpty());
+    }
     @Test public void all108KeysExistAndCanBeReachedOnWideAndNarrowScreens()throws Exception{
         for(int[] size:new int[][]{{1080,720},{360,800},{640,360},{320,240}}){setup(size[0],size[1]);JSONArray catalog=RhKeyboard.catalog(activity);assertEquals(108,catalog.length());Set<String> ids=new HashSet<>();
             for(int i=0;i<catalog.length();i++){String id=catalog.getJSONObject(i).getString("id");assertTrue(ids.add(id));Button key=key(id);keyboard.reveal(id);layout();Rect r=new Rect();assertTrue(id+" cannot be reached "+Arrays.toString(size),key.getLocalVisibleRect(r));assertEquals("A key is clipped vertically "+id,key.getHeight(),r.height());assertEquals("A key is clipped horizontally "+id,key.getWidth(),r.width());assertTrue(key.getWidth()>=32);assertTrue(key.getHeight()>=36);actions.clear();key.performClick();assertEquals(id,1,actions.size());assertEquals("stream.keyboard.press",actions.get(0).getString("action"));assertEquals(id,actions.get(0).getJSONObject("args").getString("key"));}

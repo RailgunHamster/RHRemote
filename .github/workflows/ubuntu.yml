@@ -1,0 +1,66 @@
+name: Ubuntu X11 client and server
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ubuntu.yml'
+      - 'server/linux/**'
+      - 'server/crates/rhremote-host/**'
+      - 'server/sunshine/**'
+      - 'client/crates/**'
+      - 'client/shared/**'
+      - 'client/windows/overlay/**'
+      - 'transport/crates/**'
+      - 'tools/*linux*'
+      - 'tools/ubuntu-build-deps.txt'
+      - 'tools/prepare-windows.ps1'
+      - 'tools/patch-*.py'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      JOBS: 3
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22.22.0'
+      - name: Prepare Ubuntu build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(cat tools/ubuntu-build-deps.txt) \
+            xvfb xauth x11-utils dbus-x11 fonts-noto-cjk gnome-keyring
+          python3 -m venv "$RUNNER_TEMP/cmake"
+          "$RUNNER_TEMP/cmake/bin/pip" install cmake==4.3.0
+          echo "$RUNNER_TEMP/cmake/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.92.0 --profile minimal
+          git submodule update --init --recursive --depth 1 --jobs 4 -- \
+            server/sunshine/third-party/{glad,libdisplaydevice,libvirtualhid,lizardbyte-common,moonlight-common-c,Simple-Web-Server}
+      - name: Test the host, client and launcher
+        run: |
+          python3 tools/test-linux-launcher.py
+          c++ -std=c++17 -pthread tools/test-linux-parent-lifetime.cpp -o "$RUNNER_TEMP/lifetime"
+          "$RUNNER_TEMP/lifetime"
+          cargo test --locked -j "$JOBS" -p rhremote-core -p rhremote-host -p rhremote-ui
+          xvfb-run -a cargo test --locked -p rhremote-ui --lib only_a_mapped_window -- --ignored
+      - name: Package and install both applications
+        run: |
+          bash tools/build-linux.sh dist/ubuntu
+          sudo apt-get install -y ./dist/ubuntu/*.deb
+      - name: Pair and stream across isolated X11 displays
+        run: |
+          sudo unshare --net bash -c 'ip link set lo up && exec runuser -u "$1" -- dbus-run-session -- python3 tools/test-linux-stream.py' _ "$USER"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RHRemote-ubuntu24.04-amd64
+          path: dist/ubuntu/
+          if-no-files-found: error
+          retention-days: 7

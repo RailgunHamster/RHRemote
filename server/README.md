@@ -1,5 +1,7 @@
 # RHRemote-Sunshine
 
+On Ubuntu 24.04 amd64, `bash tools/build-linux.sh` builds the X11 host and desktop client packages. The host runs as a systemd user service. Start it from the Xorg session with `rhremote-server open`. See the [Ubuntu setup and build guide](../docs/LINUX.md) for dependencies and the optional headless desktop.
+
 `sunshine/` is maintained Sunshine source, imported with **Git subtree** from the official LizardByte repository. It is not an external build directory or a Sunshine submodule. `UPSTREAM.json` records the upstream commit, license and pinned third-party dependencies. Original copyrights, LICENSE and NOTICE remain in the subtree.
 
 `crates/rhremote-host/` contains the unified Rust Windows service and `host/scripts/` contains its display workers. The service replaces the original Sunshine supervisor, owns the paired-client API and launches the Sunshine engine in the active console session. There is one SCM service, displayed as **RHRemote-Sunshine**. The old standalone RHRemoteHost service is removed after a successful migration.

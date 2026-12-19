@@ -6,21 +6,41 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 UNIT = "rhremote-sunshine.service"
 DIRECTORY = Path("/usr/lib/rhremote/server")
 
 
+def saved_directory():
+    # Locate this independently of the shell's XDG_CONFIG_HOME. The systemd
+    # user manager may have a different environment on the next login.
+    return Path.home() / ".config/rhremote-server/directory.json"
+
+
 def config_directory():
     explicit = os.environ.get("RHREMOTE_SUNSHINE_CONFIG", "")
-    if explicit:
-        if not Path(explicit).is_absolute():
-            raise RuntimeError("RHREMOTE_SUNSHINE_CONFIG 必须是绝对路径。")
-        return Path(explicit)
-    override = os.environ.get("XDG_CONFIG_HOME", "")
-    base = Path(override) if override and Path(override).is_absolute() else Path.home() / ".config"
-    return base / "sunshine"
+    if not explicit:
+        try:
+            explicit = json.loads(saved_directory().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            override = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+            base = override if override.is_absolute() else Path.home() / ".config"
+            explicit = str(base / "sunshine")
+    # Sunshine interprets '=' in an argument as a command-line option and
+    # '#' in a setting as a comment. Neither can round-trip as a path.
+    if not isinstance(explicit, str) or not Path(explicit).is_absolute() or any(c in explicit for c in "\n\r\0#="):
+        raise RuntimeError("Sunshine 配置目录必须是绝对路径，不能包含换行、空字符、# 或 =。")
+    return Path(explicit)
+
+
+def remember_directory(directory):
+    path = saved_directory()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
+        json.dump(str(directory), stream)
+    os.replace(stream.name, path)
 
 
 def prepare():
@@ -30,8 +50,13 @@ def prepare():
         display=os.environ["DISPLAY"].split(".",1)[0].removeprefix(":")
         if any(path.name!="X"+display for path in Path("/tmp/.X11-unix").glob("X*")):
             raise RuntimeError("独立桌面模式仅支持没有其他图形会话的服务器；桌面版 Ubuntu 请使用现有 Xorg 会话。")
-    if not os.access("/dev/uinput", os.W_OK):
-        raise RuntimeError("当前桌面用户无法写入 /dev/uinput。安装后请注销并重新登录，再启动服务端。")
+    if not os.access("/dev/uinput", os.R_OK | os.W_OK):
+        # libvirtualhid also supports keyboard and mouse via XTest. Check the
+        # actual server extension, not just whether libXtst is installed.
+        result = subprocess.run([DIRECTORY / "RHRemoteDisplay"], capture_output=True, timeout=3)
+        if result.returncode or not json.loads(result.stdout)["capabilities"]["xtest"]:
+            raise RuntimeError("无法使用 /dev/uinput 或 X11 XTEST，请检查桌面会话和输入权限。")
+        print("未检测到可用的 /dev/uinput，将使用 X11 XTEST 键鼠输入。", file=sys.stderr)
     directory = config_directory()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / "sunshine.conf"
@@ -55,11 +80,13 @@ def prepare():
 
 
 def listening(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-            return True
-    except OSError:
-        return False
+    for address in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((address, port), timeout=0.3):
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def wait_display():
@@ -75,21 +102,34 @@ def wait_display():
 
 
 def start(enable=False):
-    prepare()
+    directory = prepare()
     active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT]).returncode == 0
-    if not active and (listening(47989) or listening(47990)):
+    if not active and any(listening(port) for port in (47989, 47990, 47995)):
         raise RuntimeError("Sunshine 端口已被其他服务占用；请先处理已有实例，再启动 RHRemote-Sunshine。")
-    environment = ["DISPLAY=" + os.environ["DISPLAY"], "XAUTHORITY=" + os.environ.get("XAUTHORITY", ""), "XDG_SESSION_TYPE=x11", "RHREMOTE_SUNSHINE_CONFIG=" + os.environ.get("RHREMOTE_SUNSHINE_CONFIG", ""), "RHREMOTE_HEADLESS=" + os.environ.get("RHREMOTE_HEADLESS", "0")]
-    subprocess.run(["systemctl", "--user", "set-environment", *environment], check=True)
+    if not active:
+        environment = [
+            "DISPLAY=" + os.environ["DISPLAY"],
+            "XAUTHORITY=" + (os.environ.get("XAUTHORITY") or str(Path.home() / ".Xauthority")),
+            "XDG_SESSION_TYPE=x11",
+            "RHREMOTE_SUNSHINE_CONFIG=" + str(directory),
+            "RHREMOTE_HEADLESS=" + os.environ.get("RHREMOTE_HEADLESS", "0"),
+        ]
+        subprocess.run(["systemctl", "--user", "set-environment", *environment], check=True)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "--user", "enable", "--now", UNIT] if enable else ["systemctl", "--user", "start", UNIT], check=True)
+    if enable:
+        remember_directory(directory)
 
 
 def main():
     action = sys.argv[1] if len(sys.argv) == 2 else "help"
     if action == "run":
+        if os.environ.get("RHREMOTE_HEADLESS") == "1":
+            wait_display()
         directory = prepare()
-        if os.environ.get("RHREMOTE_HEADLESS") == "1":wait_display()
+        if directory.name == "sunshine":
+            # Sunshine resolves relative credential and state paths via XDG.
+            os.environ["XDG_CONFIG_HOME"] = str(directory.parent)
         executable = DIRECTORY / "RHRemoteHost"
         os.execv(str(executable), [str(executable), "--sunshine-service", "--sunshine-exe", str(DIRECTORY / "sunshine"), "--sunshine-config", str(directory), "--listen", "[::]:47995"])
     elif action == "wait-display":

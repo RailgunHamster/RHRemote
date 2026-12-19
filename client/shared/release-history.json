@@ -2,8 +2,13 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.2.46",
+      "publishedAt": "2026-12-19T19:20:38.0596341+00:00",
+      "notes": "发布时间：2026-12-20 03:20 UTC+08:00\n\n# RHRemote 0.2.46\n\n## 悬浮键盘\n\n- Windows、Android 和 Ubuntu 的完整键盘会在键帽右上角淡显 Shift 字符，例如 1 对应 !，/ 对应 ?，a 对应 A。\n- 点选左侧或右侧 Shift 后，对应字符放大高亮，原字符淡显。发送一次按键或再次点选 Shift 后恢复。提示采用美式键盘布局，实际输入取决于远端键盘布局和输入法。\n\n## Ubuntu 24.04 amd64\n\n- 提供客户端和服务端两个 .deb 安装包，可单独安装或同时安装。登录时选择 Ubuntu on Xorg，客户端运行 `rhremote`，服务端运行 `rhremote-server open`。\n- 服务端使用 X11 捕获。没有 /dev/uinput 权限时可通过 XTEST 使用键鼠。升级请手动安装新版 .deb。\n\n## 其他平台\n\n- Windows 服务端沿用 0.2.38，macOS 客户端沿用 0.2.35。\n"
+    },
+    {
       "version": "0.2.45",
-      "publishedAt": "2026-12-16T17:29:23.7577992+00:00",
+      "publishedAt": "2026-12-17T01:29:23.7577992+08:00",
       "notes": "发布时间：2026-12-17 01:29 UTC+08:00\n\n# RHRemote 0.2.45\n\n## Windows 服务端 0.2.38\n\n- 主机 `/v1/network` 接口新增 `lanAddresses` 字段，通过系统网卡接口上报当前在线物理以太网 / Wi-Fi 的私有局域网 IPv4 地址（优先带默认网关的网卡），自动过滤 WSL、Hyper-V、VMware、VirtualBox、Tailscale、Radmin、SSTAP 等虚拟与隧道网卡。\n\n## Windows / Android 客户端 0.2.45\n\n- 支持自动学习并持久化主机的最新局域网 IP：通过任意可达路径（如 Tailscale 或新局域网地址）与已配对主机完成双向 TLS 通信后，自动将失效的旧局域网 IP 更新为最新地址，并清理已失效的旧 DHCP 地址，随配置持久化与 WebDAV 同步。\n- 修复客户端在探测回退或重新添加设备时覆盖主机名的问题：首选地址为机器名时不再被解析出的 IP 覆盖，最新局域网 IP 会维护在备用地址列表中；对原保存为局域网 IP 的设备重新输入机器名添加时，将机器名提升为首选地址并保留原 IP 作为备用。\n\n## 其他说明\n\n- macOS 客户端沿用 0.2.35。\n"
     },
     {

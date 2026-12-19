@@ -224,7 +224,7 @@ export struct CopyField { label:string, value:string }
 export struct SyncConflictField { key:string, label:string, local:string, remote:string }
 export struct SyncConflictRow { key:string, label:string, local:string, remote:string, fields:[SyncConflictField] }
 export struct RemoteDisplay { id:string,label:string,chosen:bool,available:bool }
-export struct KeyboardKey { id:string,label:string,description:string,action:string,argument:string,chosen:bool,x:float,y:float,width:float,height:float,draggable:bool }
+export struct KeyboardKey { id:string,label:string,shift-label:string,shifted:bool,description:string,action:string,argument:string,chosen:bool,x:float,y:float,width:float,height:float,draggable:bool }
 export struct SettingRow { key:string,label:string,kind:string,help:string,flag:bool,disabled:bool,number:int,input-text:string,invalid:bool,minimum:int,maximum:int,step:int,selected-index:int,option-labels:[string],option-values:[string] }
 export struct RouteRow { key:string,label:string,enabled:bool,can-move-up:bool,can-move-down:bool,can-disable:bool,toggle-blocked:bool }
 export global Palette {
@@ -563,6 +563,21 @@ component DeviceContextHeader inherits Rectangle {
         }
     }
 }
+// Keep both legends in fixed positions when the one-shot modifier changes.
+component KeyLegend inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> active;
+    in property <bool> upper;
+    in property <length> size;
+    opacity: active ? 1 : 0.46;
+    for offset in [{x:-1,y:0},{x:1,y:0},{x:0,y:-1},{x:0,y:1},{x:0,y:0}]: Text {
+        x:offset.x*1px;y:offset.y*1px;width:parent.width;height:parent.height;
+        text:root.glyph;font-size:root.size;font-weight:700;
+        color:offset.x!=0 || offset.y!=0 ? #101724 : root.upper && root.active ? #ffe394 : white;
+        horizontal-alignment:center;vertical-alignment:center;
+    }
+}
+
 export component FloatingKeyboardWindow inherits Window {
     title:"RHRemote-Moonlight · 悬浮键盘";
     no-frame:true;background:transparent;
@@ -572,7 +587,21 @@ export component FloatingKeyboardWindow inherits Window {
     in property <bool> busy;
     for key in root.keys:ActionButton{
         x:(key.x + self.drag-dx)*1px;y:(key.y + self.drag-dy)*1px;width:key.width*1px;height:key.height*1px;min-width:1px;
-        text:key.id=="backspace" ? "Backspace" : key.label;accessible-label:key.description;action-id:key.action;argument:key.argument;chosen:key.chosen;
+        text:key.shift-label!="" ? "" : key.id=="backspace" ? "Backspace" : key.label;
+        accessible-label:key.shifted ? key.description+" · Shift "+key.shift-label : key.description;
+        action-id:key.action;argument:key.argument;chosen:key.chosen;
+        if key.shift-label!="": Rectangle {
+            property <length> main-size:min(16px, self.width*0.46, self.height*0.54);
+            property <length> hint-size:max(8px, self.main-size*0.75);
+            KeyLegend {
+                x:parent.width*0.05;y:parent.height*0.34;width:56%;height:60%;
+                glyph:key.label;active:!key.shifted;size:key.shifted ? parent.hint-size : parent.main-size;
+            }
+            KeyLegend {
+                x:parent.width*0.39;y:parent.height*0.06;width:56%;height:60%;
+                glyph:key.shift-label;upper:true;active:key.shifted;size:key.shifted ? parent.main-size : parent.hint-size;
+            }
+        }
         draggable:key.draggable;drag-id:key.id;base-x:key.x;base-y:key.y;viewport-width:root.width/1px;viewport-height:root.height/1px;
         disabled:root.busy;keyboard-key:true;border-radius:6px;remember-focus:false;font-size:key.width<32 ? 10px : 12px;
     }

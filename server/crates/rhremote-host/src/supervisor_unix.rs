@@ -37,7 +37,12 @@ impl Supervisor {
             let config=options.config.join("sunshine.conf").canonicalize()?;
             fs::create_dir_all(&options.config)?;
             let log=fs::OpenOptions::new().create(true).append(true).mode(0o600).open(options.config.join("rhremote-engine.log"))?;
-            let child=Command::new(&engine).arg(config).current_dir(engine.parent().ok_or("Engine directory missing")?)
+            let mut command=Command::new(&engine);
+            command.arg(config);
+            // The XRandR display selectors require X11 even for upgraded configurations.
+            #[cfg(target_os="linux")]
+            command.arg("capture=x11");
+            let child=command.current_dir(engine.parent().ok_or("Engine directory missing")?)
                 .process_group(0).stdin(Stdio::null()).stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn()?;
             ENGINE_PID.store(child.id(),Ordering::SeqCst);
             value.child=Some(child);

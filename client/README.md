@@ -1,6 +1,6 @@
 # RHRemote-Moonlight
 
-客户端使用 Windows Rust + Slint 和 Android 原生 View + Java。当前串流适配器参考 Moonlight Qt / Android，固定版本与集成流程见 [原生客户端构建说明](NATIVE.md)。客户端 Rust crate 位于 `crates/`，平台入口位于 `windows/`、`android/`，共用资源位于 `shared/`。
+Windows 和 Ubuntu X11 客户端使用 Rust + Slint，Android 使用原生 View + Java。桌面端共用 Moonlight Qt 集成补丁，固定版本见[原生客户端构建说明](NATIVE.md)。客户端 Rust crate 位于 `crates/`，共用资源位于 `shared/`。Ubuntu 安装、构建与测试见 [Linux 指南](../docs/LINUX.md)。
 
 应用显示名为 RHRemote-Moonlight；包名、应用身份、配对存储和更新身份保持兼容。Sunshine 上游合并由服务端独立维护，客户端不强制追随 Moonlight 官方界面。
 

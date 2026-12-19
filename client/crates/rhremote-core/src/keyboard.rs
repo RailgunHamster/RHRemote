@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 pub struct Key {
     pub id:String,pub label:String,pub description:String,pub code:u8,
     pub row:f32,pub x:f32,pub width:f32,pub height:f32,
+    #[serde(default, rename="shiftLabel")] pub shift_label:String,
     #[serde(default)] pub modifier:String,
 }
 pub const JSON:&str=include_str!("../../../shared/keyboard.json");
