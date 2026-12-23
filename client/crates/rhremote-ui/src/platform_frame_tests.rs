@@ -109,6 +109,12 @@ impl Fixture {
                                 .with_status_code(503),
                         )
                         .unwrap();
+                } else if mode == 4 || mode == 5 {
+                    request.respond(tiny_http::Response::from_string(json!({
+                        "processId":wp.load(Ordering::SeqCst)+u32::from(mode==5),
+                        "phase":"starting","launchCleanupStatus":"pending",
+                        "streaming":false,"firstFrame":false
+                    }).to_string())).unwrap();
                 } else {
                     request.respond(tiny_http::Response::from_string(json!({"processId":wp.load(Ordering::SeqCst)+u32::from(mode==3),
                         "phase":"connected","streaming":true,"firstFrame":mode==0,"streamWindow":"1",
@@ -291,6 +297,38 @@ fn a_fresh_native_reset_invalidates_the_previous_frame_milestone() {
     f.fallback(f.stale_connected());
     assert_eq!(f.read()["statistics"]["firstFrame"], false);
 }
+#[test]
+fn owned_pending_launch_survives_a_slow_probe_and_missing_status_poll() {
+    let f = Fixture::new();
+    f.mode.store(4, Ordering::SeqCst);
+    f.read();
+    f.old_uptime();
+    f.fallback(json!({"processId":f.pid.load(Ordering::SeqCst),"phase":"starting"}));
+    assert_eq!(f.read()["connecting"], true);
+    f.mode.store(4, Ordering::SeqCst);
+    f.read();
+    assert_eq!(f.posts.load(Ordering::SeqCst), 0);
+    assert!(!f.native.recovery.lock().unwrap().as_ref().unwrap().timeout_requested);
+    f.mode.store(0, Ordering::SeqCst);
+    assert_eq!(f.read()["connection"]["phase"], "connected");
+}
+
+#[test]
+fn foreign_or_stale_pending_launch_cannot_extend_preparation() {
+    for stale_file in [false, true] {
+        let f = Fixture::new();
+        if stale_file {
+            f.fallback(json!({"processId":f.pid.load(Ordering::SeqCst),"phase":"starting","launchCleanupStatus":"pending"}));
+        } else {
+            f.mode.store(5, Ordering::SeqCst);
+        }
+        f.old_uptime();
+        f.read();
+        assert!(f.native.recovery.lock().unwrap().as_ref().unwrap().timeout_requested);
+        assert_eq!(f.posts.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[test]
 fn a_foreign_http_process_cannot_receive_a_first_frame_timeout_disconnect() {
     let f = Fixture::new();

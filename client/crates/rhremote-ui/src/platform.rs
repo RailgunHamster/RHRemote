@@ -1379,6 +1379,11 @@ impl NativePlatform {
                 // Ignore a previous child's status file or an unrelated API process.
                 let protocol_ready = value["phase"] == "connected" && value["streaming"] == true
                     && value["processId"].as_u64() == slot.as_ref().map(|child| u64::from(child.id()));
+                // A live, owned engine has submitted a cancellable launch/resume.
+                // Cancelling during a slow host probe makes publication fail with 409.
+                if owned_http && !protocol_ready && value["launchCleanupStatus"] == "pending" {
+                    r.first_frame_wait.note_launch();
+                }
                 let decision = r.first_frame_wait.observe(elapsed, protocol_ready);
                 if decision == crate::recovery::FirstFrameDecision::Disconnect {
                     r.timeout_requested = true;

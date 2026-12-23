@@ -29,9 +29,11 @@ pub struct Routes {
 }
 
 /// Separate launch preparation from waiting for media after the protocol is ready.
-/// A ready milestone grants one media budget, within an absolute 30-second cap.
+/// Only an observed native launch gets extra time for display and encoder setup.
+/// All deadlines are relative to child start, except the single media budget.
 #[derive(Default)]
 pub struct FirstFrameWait {
+    launch_seen: bool,
     protocol_ready_ms: Option<u64>,
     disconnect_ms: Option<u64>,
 }
@@ -42,6 +44,13 @@ pub enum FirstFrameDecision {
     ForceExit,
 }
 impl FirstFrameWait {
+    /// Latch progress across temporary control API outages, never across attempts.
+    pub fn note_launch(&mut self) {
+        if self.protocol_ready_ms.is_none() && self.disconnect_ms.is_none() {
+            self.launch_seen = true;
+        }
+    }
+
     pub fn observe(&mut self, elapsed_ms: u64, protocol_ready: bool) -> FirstFrameDecision {
         if let Some(sent) = self.disconnect_ms {
             return if elapsed_ms.saturating_sub(sent) >= 2_000 {
@@ -53,9 +62,10 @@ impl FirstFrameWait {
         if protocol_ready {
             self.protocol_ready_ms.get_or_insert(elapsed_ms);
         }
+        let setup_ms = if self.launch_seen { 45_000 } else { 15_000 };
         let deadline = self.protocol_ready_ms
-            .map(|ready| ready.saturating_add(15_000).min(30_000))
-            .unwrap_or(15_000);
+            .map(|ready| ready.min(setup_ms) + 15_000)
+            .unwrap_or(setup_ms);
         if elapsed_ms >= deadline {
             self.disconnect_ms = Some(elapsed_ms);
             FirstFrameDecision::Disconnect
@@ -184,6 +194,28 @@ mod tests {
         p.observe(3000,false,false,false);assert_eq!(p.observe(6000,false,false,false),Decision::Launch);
         assert!(!p.prefer_session_retry(),"Persistent media failure must still allow route fallback after the burst");
         p.observe(7000,true,true,false);p.observe(17000,true,true,false);assert!(p.prefer_session_retry());
+    }
+    #[test]
+    fn slow_host_preparation_keeps_one_bounded_media_budget() {
+        let mut wait = FirstFrameWait::default();
+        wait.note_launch();
+        assert_eq!(wait.observe(15_000, false), FirstFrameDecision::Wait);
+        assert_eq!(wait.observe(22_000, true), FirstFrameDecision::Wait);
+        assert_eq!(wait.observe(36_999, true), FirstFrameDecision::Wait);
+        assert_eq!(wait.observe(37_000, true), FirstFrameDecision::Disconnect);
+
+        let mut hung = FirstFrameWait::default();
+        hung.note_launch();
+        assert_eq!(hung.observe(44_999, false), FirstFrameDecision::Wait);
+        hung.note_launch();
+        assert_eq!(hung.observe(45_000, false), FirstFrameDecision::Disconnect);
+        hung.note_launch();
+        assert_eq!(hung.observe(47_000, true), FirstFrameDecision::ForceExit);
+
+        let mut late = FirstFrameWait::default();
+        late.note_launch();
+        assert_eq!(late.observe(46_000, true), FirstFrameDecision::Wait);
+        assert_eq!(late.observe(60_000, true), FirstFrameDecision::Disconnect);
     }
     #[test]
     fn slow_launch_does_not_consume_the_entire_post_protocol_frame_budget() {
