@@ -4,11 +4,11 @@
 
 ## 安装
 
-在构建产物目录中核对校验值。下面用当前源码版本 0.2.47 举例，按需选择其中一个安装包，或一起安装。
+在构建产物目录中核对校验值。下面用当前源码版本 0.2.48 举例，按需选择其中一个安装包，或一起安装。
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
-sudo apt install ./rhremote-client_0.2.47_ubuntu24.04_amd64.deb ./rhremote-server_0.2.47_ubuntu24.04_amd64.deb
+sudo apt install ./rhremote-client_0.2.48_ubuntu24.04_amd64.deb ./rhremote-server_0.2.48_ubuntu24.04_amd64.deb
 ```
 
 客户端从应用菜单的 **RHRemote-Moonlight** 启动，或运行 `rhremote`。Ubuntu 软件包通过 `apt install ./新版.deb` 覆盖升级，保留用户配置；此安装方式没有接入 Velopack AppImage 自动替换。
