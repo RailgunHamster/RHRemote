@@ -100,6 +100,14 @@ impl Mirrors {
         let normal=Self::asset(provider,asset)?;
         Ok(self.test_base.as_ref().map(|base|format!("{base}{provider}/{}",asset.FileName)).unwrap_or(normal))
     }
+    fn latest_asset(provider: &str, asset: &VelopackAsset) -> Result<String, Error> {
+        filename(&asset.FileName)?;
+        Ok(Self::feed(provider, &asset.FileName))
+    }
+    fn latest_asset_address(&self,provider:&str,asset:&VelopackAsset)->Result<String,Error> {
+        let normal=Self::latest_asset(provider,asset)?;
+        Ok(self.test_base.as_ref().map(|base|format!("{base}{provider}/latest/{}",asset.FileName)).unwrap_or(normal))
+    }
     fn client(&self,seconds:u64)->Result<reqwest::Client,Error>{
         if rustls::crypto::CryptoProvider::get_default().is_none(){let _=rustls::crypto::ring::default_provider().install_default();}
         let value=self.live.lock().unwrap()["proxy"].clone();
@@ -163,8 +171,16 @@ impl UpdateSource for Mirrors {
             let token=self.cancel.token();if token.is_cancelled(){return Err(Error::Other("Update operation cancelled".into()));}
             self.live.lock().unwrap()["provider"]=json!(provider);
             let address = self.asset_address(provider, asset)?;
+            let fallback = self.latest_asset_address(provider, asset)?;
             let result = crate::update_cancel::run(&token,async {
-                let mut response = self.client(180)?.get(&address).send().await.and_then(reqwest::Response::error_for_status)
+                let client = self.client(180)?;
+                let mut response = client.get(&address).send().await
+                    .map_err(|_|Error::Other("更新包下载失败".into()))?;
+                if response.status() == reqwest::StatusCode::NOT_FOUND {
+                    response = client.get(&fallback).send().await
+                        .map_err(|_|Error::Other("更新包下载失败".into()))?;
+                }
+                let mut response = response.error_for_status()
                     .map_err(|_|Error::Other("更新包下载失败".into()))?;
                 let mut file = fs::File::create(path)?;
                 let mut total = 0u64;
@@ -454,7 +470,75 @@ mod tests {
         assert_eq!(Mirrors::feed("cnb","releases.win.json"),"https://cnb.cool/railgunhamster/RHRemote/-/releases/latest/download/releases.win.json");
         let asset=VelopackAsset {Version:"0.2.11".into(),FileName:"RHRemote-0.2.11-full.nupkg".into(),..Default::default()};
         assert_eq!(Mirrors::asset("cnb",&asset).unwrap(),"https://cnb.cool/railgunhamster/RHRemote/-/releases/download/v0.2.11/RHRemote-0.2.11-full.nupkg");
-        assert!(Mirrors::asset("cnb",&VelopackAsset {FileName:"../escape.nupkg".into(),..asset}).is_err());
+        assert_eq!(Mirrors::latest_asset("cnb",&asset).unwrap(),"https://cnb.cool/railgunhamster/RHRemote/-/releases/latest/download/RHRemote-0.2.11-full.nupkg");
+        assert_eq!(Mirrors::latest_asset("github",&asset).unwrap(),"https://github.com/RailgunHamster/RHRemote/releases/latest/download/RHRemote-0.2.11-full.nupkg");
+        assert!(Mirrors::asset("cnb",&VelopackAsset {FileName:"../escape.nupkg".into(),..asset.clone()}).is_err());
+        assert!(Mirrors::latest_asset("cnb",&VelopackAsset {FileName:"../escape.nupkg".into(),..asset}).is_err());
+    }
+    #[test]
+    fn missing_pinned_release_falls_back_to_latest_full_package_on_same_provider() {
+        let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base=format!("http://{}/",server.server_addr());
+        let worker=std::thread::spawn(move||{
+            let mut paths=Vec::new();
+            for (status,body) in [(404,b"not found".as_slice()),(200,b"full-pkg".as_slice())] {
+                let request=server.recv_timeout(Duration::from_secs(5)).unwrap().expect("expected download request");
+                paths.push(request.url().to_string());
+                request.respond(tiny_http::Response::from_data(body).with_status_code(status)).unwrap();
+            }
+            paths
+        });
+        let live=Arc::new(Mutex::new(json!({"preferredSource":"cnb"})));
+        let cancel=Arc::new(crate::update_cancel::Control::new(live.clone()));
+        let source=Mirrors {live:live.clone(),preferred:"cnb".into(),selected:Mutex::new(String::new()),test_base:Some(base),cancel:cancel.clone()};
+        let asset=VelopackAsset {Version:"0.2.35".into(),FileName:"RHRemote-Moonlight-0.2.35-osx-arm64-full.nupkg".into(),Size:8,..Default::default()};
+        let fixture=CacheFixture::new();
+        let path=fixture.directory.join(&asset.FileName);
+        cancel.begin(1,"updates.download",true).unwrap();
+        source.download_release_entry(&asset,&path,None).unwrap();
+        cancel.finish();
+        assert_eq!(fs::read(&path).unwrap(),b"full-pkg");
+        assert_eq!(live.lock().unwrap()["provider"],"cnb");
+        assert_eq!(
+            worker.join().unwrap(),
+            [
+                "/cnb/RHRemote-Moonlight-0.2.35-osx-arm64-full.nupkg",
+                "/cnb/latest/RHRemote-Moonlight-0.2.35-osx-arm64-full.nupkg",
+            ]
+        );
+    }
+    #[test]
+    fn provider_server_error_fails_over_without_retrying_latest_on_same_provider() {
+        let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base=format!("http://{}/",server.server_addr());
+        let worker=std::thread::spawn(move||{
+            let mut paths=Vec::new();
+            for (status,body) in [(503,b"unavailable".as_slice()),(404,b"not found".as_slice()),(200,b"full-pkg".as_slice())] {
+                let request=server.recv_timeout(Duration::from_secs(5)).unwrap().expect("expected download request");
+                paths.push(request.url().to_string());
+                request.respond(tiny_http::Response::from_data(body).with_status_code(status)).unwrap();
+            }
+            paths
+        });
+        let live=Arc::new(Mutex::new(json!({"preferredSource":"cnb"})));
+        let cancel=Arc::new(crate::update_cancel::Control::new(live.clone()));
+        let source=Mirrors {live:live.clone(),preferred:"cnb".into(),selected:Mutex::new(String::new()),test_base:Some(base),cancel:cancel.clone()};
+        let asset=VelopackAsset {Version:"0.2.35".into(),FileName:"RHRemote-9.0.0-full.nupkg".into(),Size:8,..Default::default()};
+        let fixture=CacheFixture::new();
+        let path=fixture.directory.join(&asset.FileName);
+        cancel.begin(1,"updates.download",true).unwrap();
+        source.download_release_entry(&asset,&path,None).unwrap();
+        cancel.finish();
+        assert_eq!(fs::read(&path).unwrap(),b"full-pkg");
+        assert_eq!(live.lock().unwrap()["provider"],"github");
+        assert_eq!(
+            worker.join().unwrap(),
+            [
+                "/cnb/RHRemote-9.0.0-full.nupkg",
+                "/github/RHRemote-9.0.0-full.nupkg",
+                "/github/latest/RHRemote-9.0.0-full.nupkg",
+            ]
+        );
     }
     #[test]
     #[ignore = "Explicit public CNB download acceptance; requires RHREMOTE_CNB_ACCEPTANCE_DIR"]
