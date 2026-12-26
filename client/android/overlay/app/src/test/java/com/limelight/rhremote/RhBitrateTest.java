@@ -12,6 +12,22 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk=28,shadows=RhRecoveryTest.NoNativeMoonBridge.class)
 public class RhBitrateTest {
+    @Test public void roundTripDesktopResolutionModeWithoutChangingAndroidDimensions()throws Exception{
+        JSONObject saved=RhActions.obj("width",2560,"height",1440,"fps",60,"bitrateMbps",45,"codec","HEVC","trackpad",false,"statistics",false);
+        assertTrue(java.util.Arrays.asList(RhProfile.KEYS).contains("resolutionMode"));
+        assertFalse(RhProfile.fromClientJson("host",saved).clientJson().has("resolutionMode"));
+        assertFalse(RhProfile.fromClientJson("host",saved.put("resolutionMode","screen")).clientJson().has("resolutionMode"));
+        RhProfile manual=RhProfile.fromClientJson("host",saved.put("resolutionMode","manual"));
+        JSONObject copy=RhProfile.fromClientJson("host",manual.clientJson()).clientJson();
+        assertEquals("manual",copy.getString("resolutionMode"));
+        assertEquals(2560,copy.getInt("width"));
+        assertEquals(1440,copy.getInt("height"));
+        for(Object value:new Object[]{false,1,"auto",JSONObject.NULL}){
+            try{RhProfile.fromClientJson("host",saved.put("resolutionMode",value));fail("invalid desktop resolution mode");}
+            catch(IllegalArgumentException expected){}
+        }
+    }
+
     @Test public void sharedStartingRateCasesReachEffectiveStreamingPreferences()throws Exception{
         String source;try(InputStream in=getClass().getResourceAsStream("/rhremote-bitrate-cases.json")){
             assertNotNull(in);ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] bytes=new byte[4096];int n;

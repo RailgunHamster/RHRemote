@@ -620,6 +620,7 @@ impl MainView {
                 .unwrap_or_else(|_| fallback(selected));
             ui.set_profile_width(p.width as i32);
             ui.set_profile_height(p.height as i32);
+            ui.set_follow_screen(cfg!(windows) && p.resolution_mode.follows_screen());
             ui.set_fps(p.fps as i32);
             ui.set_bitrate(p.bitrate_mbps as i32);
             ui.set_bitrate_auto(p.bitrate_auto);

@@ -389,6 +389,7 @@ impl Manager {
         let child = Command::new(&self.executable)
             .arg(SWITCH)
             .arg(&envelope)
+            .env("RHREMOTE_LAUNCHER_PID", std::process::id().to_string())
             .env("RHREMOTE_DATA_DIR", &runtime)
             .env("RHREMOTE_NATIVE_ENGINE", &self.engine)
             .env("RHREMOTE_CONTROL_TOKEN", &token)

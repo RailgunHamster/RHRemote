@@ -32,14 +32,62 @@ inline Reply acknowledge(const QString& requested,const QString& ack) {
 inline QJsonObject preparation(const QString& mode,const QJsonObject& cached,int width,int height) {
     QJsonObject body{{"mode",mode},{"width",width},{"height",height}};
     const auto selected=cached["selected"].toObject();
-    // A resume hint retains identity only. Never reuse its GDI name or index:
-    // session changes, hotplug and unlock can all invalidate the old enumeration.
+    // Auto is a policy, not a pin to the last monitor. A new panel or orientation
+    // must be matched again. Retain only a deliberate in-session override.
     const auto id=selected["id"].toString();
-    if(!id.isEmpty()&&id.size()<=512){
+    if(mode=="auto" && selected["explicitSelection"].toBool() && !id.isEmpty() && id.size()<=512){
         const bool virtualDisplay=selected["virtual"].toBool();
         body["mode"]=virtualDisplay?"virtual":"physical";
         if(!virtualDisplay)body["displayId"]=id;
     }
     return body;
+}
+inline bool validDesktopSize(int width,int height) {
+    return width>=320 && width<=8192 && height>=320 && height<=8192 &&
+           width%2==0 && height%2==0 && qint64(width)*height<=64000000;
+}
+inline void rememberSelection(QJsonObject& reply,bool pinned) {
+    if(!reply["ok"].toBool())return;
+    auto data=reply["result"].toObject();
+    auto selected=data["selected"].toObject();
+    if(selected.isEmpty())return;
+    if(pinned)selected["explicitSelection"]=true;
+    else selected.remove("explicitSelection");
+    data["selected"]=selected;
+    reply["result"]=data;
+}
+// Resolve once, before decoder selection. Saved manual values are never
+// overwritten in the profile when a user changes monitors.
+inline bool desktopSize(bool manual,int screenWidth,int screenHeight,int& width,int& height) {
+    const int w=manual?width:screenWidth;
+    const int h=manual?height:screenHeight;
+    if(!validDesktopSize(w,h))return false;
+    width=w;
+    height=h;
+    return true;
+}
+template<class Send>
+inline QJsonObject prepareDesktop(QJsonObject body,Send send) {
+    auto reply=send(body);
+    if(body["mode"]=="physical" || !reply["ok"].toBool())return reply;
+    const auto matches=[&](){
+        const auto selected=reply["result"].toObject()["selected"].toObject();
+        if(x11(selected["gdi"].toString()))return true;
+        return selected["width"]==body["width"] && selected["height"]==body["height"] &&
+               (body["mode"]!="virtual" || selected["virtual"].toBool());
+    };
+    // Older hosts may return a mismatched physical fallback in auto mode.
+    // Request an owned display once and never stream a silently scaled fallback.
+    if(!matches() && body["mode"]=="auto"){
+        body["mode"]="virtual";
+        body.remove("displayId");
+        reply=send(body);
+    }
+    if(!reply["ok"].toBool() || !matches()){
+        const auto error=reply["error"].toString();
+        return {{"ok",false},{"sizeError",true},{"error",error.isEmpty()
+          ?QStringLiteral("主机无法提供 %1 × %2 的匹配屏幕").arg(body["width"].toInt()).arg(body["height"].toInt()):error}};
+    }
+    return reply;
 }
 }

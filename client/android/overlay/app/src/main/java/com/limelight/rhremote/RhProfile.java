@@ -40,7 +40,9 @@ public final class RhProfile {
     public boolean swapButtons,trackpad,statistics,hdr,audioEnabled,reverseScroll,onScreenController,fullRange;
     public boolean gamepadEnabled=false,playHostAudio=true,muteOnFocusLoss=false,absoluteMouse=true,framePacing=true,vsync=true;
     public String codec="HEVC",audioConfig="stereo",captureSysKeys="fullscreen",decoder="hardware",windowMode="windowed";
-    public static final String[] KEYS={"width","height","fps","bitrateMbps","bitrateAuto","clipboardSync","codec","swapButtons","trackpad","statistics","hdr","audioEnabled","volume","playHostAudio","audioConfig","muteOnFocusLoss","absoluteMouse","reverseScroll","captureSysKeys","framePacing","vsync","decoder","windowMode","packetSize","packetSizeAuto","networkMode","remoteBitrateMbps","routeOrder","relayUrl","onScreenController","gamepadEnabled","fullRange","displayMode"};
+    // Retain the desktop setting when round-tripping a Windows profile. Android uses its own size policy.
+    private boolean manualDesktopResolution;
+    public static final String[] KEYS={"width","height","resolutionMode","fps","bitrateMbps","bitrateAuto","clipboardSync","codec","swapButtons","trackpad","statistics","hdr","audioEnabled","volume","playHostAudio","audioConfig","muteOnFocusLoss","absoluteMouse","reverseScroll","captureSysKeys","framePacing","vsync","decoder","windowMode","packetSize","packetSizeAuto","networkMode","remoteBitrateMbps","routeOrder","relayUrl","onScreenController","gamepadEnabled","fullRange","displayMode"};
     private final String id;
     public String displayMode="auto";
     private RhProfile(String id){this.id=id==null?"default":id;}
@@ -58,12 +60,20 @@ public final class RhProfile {
         p.width=s.getInt(k+"width",2520);p.height=s.getInt(k+"height",1680);p.fps=s.getInt(k+"fps",30);p.bitrateMbps=s.getInt(k+"bitrateMbps",25);
         p.swapButtons=s.getBoolean(k+"swapButtons",false);p.trackpad=s.getBoolean(k+"trackpad",false);p.statistics=s.getBoolean(k+"statistics",false);p.codec=s.getString(k+"codec","HEVC");return p;
     }
-    public JSONObject json(){return RhActions.obj("width",width,"height",height,"fps",fps,"bitrateMbps",bitrateMbps,"bitrateAuto",bitrateAuto,"clipboardSync",clipboardSync,"codec",codec,"swapButtons",swapButtons,"trackpad",trackpad,"statistics",statistics,"hdr",hdr,"audioEnabled",audioEnabled,"volume",volume,"playHostAudio",playHostAudio,"audioConfig",audioConfig,"muteOnFocusLoss",muteOnFocusLoss,"absoluteMouse",absoluteMouse,"reverseScroll",reverseScroll,"captureSysKeys",captureSysKeys,"framePacing",framePacing,"vsync",vsync,"decoder",decoder,"windowMode",windowMode,"packetSize",packetSize,"packetSizeAuto",packetSizeAuto,"networkMode",networkMode,"remoteBitrateMbps",remoteBitrateMbps,"routeOrder",new JSONArray(routeOrder),"relayUrl",relayUrl,"onScreenController",onScreenController,"gamepadEnabled",gamepadEnabled,"fullRange",fullRange,"displayMode",displayMode);}
+    public JSONObject json(){JSONObject result=RhActions.obj("width",width,"height",height,"fps",fps,"bitrateMbps",bitrateMbps,"bitrateAuto",bitrateAuto,"clipboardSync",clipboardSync,"codec",codec,"swapButtons",swapButtons,"trackpad",trackpad,"statistics",statistics,"hdr",hdr,"audioEnabled",audioEnabled,"volume",volume,"playHostAudio",playHostAudio,"audioConfig",audioConfig,"muteOnFocusLoss",muteOnFocusLoss,"absoluteMouse",absoluteMouse,"reverseScroll",reverseScroll,"captureSysKeys",captureSysKeys,"framePacing",framePacing,"vsync",vsync,"decoder",decoder,"windowMode",windowMode,"packetSize",packetSize,"packetSizeAuto",packetSizeAuto,"networkMode",networkMode,"remoteBitrateMbps",remoteBitrateMbps,"routeOrder",new JSONArray(routeOrder),"relayUrl",relayUrl,"onScreenController",onScreenController,"gamepadEnabled",gamepadEnabled,"fullRange",fullRange,"displayMode",displayMode);
+        if(manualDesktopResolution)try{result.put("resolutionMode","manual");}catch(JSONException ex){throw new IllegalStateException(ex);}
+        return result;
+    }
     public JSONObject clientJson(){JSONObject p=json();p.remove("swapButtons");if(!bitrateAuto)p.remove("bitrateAuto");if(clipboardSync)p.remove("clipboardSync");return p;}
     public static RhProfile fromClientJson(String id,JSONObject value)throws JSONException{JSONObject p=new JSONObject(value.toString());p.put("swapButtons",false);return fromJson(id,p);}
     public static RhProfile fromJson(String id,JSONObject v)throws JSONException{
         if(v.has("clipboardSync") && !(v.get("clipboardSync") instanceof Boolean)) throw new IllegalArgumentException("invalid clipboardSync");
         RhProfile p=new RhProfile(id);p.clipboardSync=v.optBoolean("clipboardSync",true);p.width=v.getInt("width");p.height=v.getInt("height");p.fps=v.getInt("fps");p.bitrateMbps=v.getInt("bitrateMbps");p.codec=v.getString("codec");p.swapButtons=v.getBoolean("swapButtons");p.trackpad=v.getBoolean("trackpad");p.statistics=v.getBoolean("statistics");
+        if(v.has("resolutionMode")){
+            Object mode=v.get("resolutionMode");
+            if(!"screen".equals(mode)&&!"manual".equals(mode))throw new IllegalArgumentException("invalid desktop resolution mode");
+            p.manualDesktopResolution="manual".equals(mode);
+        }
         if(v.has("bitrateAuto")&&!(v.get("bitrateAuto") instanceof Boolean))throw new IllegalArgumentException("invalid automatic bitrate mode");p.bitrateAuto=v.optBoolean("bitrateAuto",false);
         p.displayMode=v.optString("displayMode","auto");if(!Arrays.asList("auto","virtual").contains(p.displayMode))throw new IllegalArgumentException("invalid display mode");
         JSONArray order=v.optJSONArray("routeOrder");if(v.has("routeOrder")&&order==null)throw new IllegalArgumentException("invalid route order");

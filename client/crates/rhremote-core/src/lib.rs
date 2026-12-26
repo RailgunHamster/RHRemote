@@ -44,7 +44,26 @@ pub mod keyboard;
 pub const ACTIONS: &str = include_str!("actions.json");
 pub fn settings_catalog() -> Value {
     let mut catalog:Value=serde_json::from_str(include_str!("settings.json")).unwrap();
-    let fields=catalog.as_array_mut().unwrap();if !fields.iter().any(|field|field["key"]=="bitrateAuto"){let at=fields.iter().position(|field|field["key"]=="bitrateMbps").unwrap_or(fields.len());fields.insert(at,serde_json::from_str(include_str!("../../../shared/auto-bitrate-setting.json")).unwrap());}desktop_catalog::extend(&mut catalog);catalog
+    let fields=catalog.as_array_mut().unwrap();if !fields.iter().any(|field|field["key"]=="bitrateAuto"){let at=fields.iter().position(|field|field["key"]=="bitrateMbps").unwrap_or(fields.len());fields.insert(at,serde_json::from_str(include_str!("../../../shared/auto-bitrate-setting.json")).unwrap());}
+    desktop_catalog::extend(&mut catalog);
+    #[cfg(windows)]
+    {
+        let fields = catalog.as_array_mut().unwrap();
+        // Keep the size controls together and visible on a narrow settings page.
+        if let Some(i) = fields.iter().position(|f| f["key"] == "displayMode") {
+            let mut display = fields.remove(i);
+            display["help"] = json!("自动模式优先使用尺寸匹配的实体屏，否则创建或替换专用虚拟屏。实体屏的布局和分辨率保持原样。");
+            let at = fields.iter().position(|f| f["key"] == "fps").unwrap_or(fields.len());
+            fields.insert(at, display);
+        }
+        let at = fields.iter().position(|f| f["key"] == "width").unwrap_or(fields.len());
+        fields.insert(at, json!({
+            "key":"resolutionMode","label":"桌面分辨率","type":"select","tab":"video","platforms":["windows"],
+            "options":[["screen","跟随本机屏幕"],["manual","手动指定"]],
+            "help":"默认按本机屏幕的实际像素连接。选预设或改宽高会切换到手动模式。"
+        }));
+    }
+    catalog
 }
 pub fn catalog() -> Value {
     let mut catalog=serde_json::from_str(ACTIONS).expect("compiled action catalog");desktop_catalog::extend(&mut catalog);desktop_catalog::extend_actions(&mut catalog);catalog
@@ -71,9 +90,23 @@ pub fn random_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ResolutionMode {
+    #[default]
+    Screen,
+    Manual,
+}
+impl ResolutionMode {
+    pub fn follows_screen(&self) -> bool { *self == Self::Screen }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
+    /// The last explicitly configured dimensions are retained when following the screen.
+    #[serde(skip_serializing_if = "ResolutionMode::follows_screen")]
+    pub resolution_mode: ResolutionMode,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -117,6 +150,7 @@ fn is_true(value: &bool) -> bool {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            resolution_mode: ResolutionMode::Screen,
             width: 1920,
             height: 1080,
             fps: 30,
@@ -936,6 +970,9 @@ impl Controller {
                 let key=args["key"].as_str().ok_or("key required")?;let value=args["value"].as_str().filter(|v|v.len()<=4096).ok_or("输入内容过长")?;
                 if key=="bitrateMbps"&&s.draft.as_ref().is_some_and(|p|p.bitrate_auto){return Err("请先关闭自动码率再修改手动值".into());}
                 if key=="displayName"{s.draft_display_name=value.into();}else if settings_catalog().as_array().unwrap().iter().any(|f|f["key"]==key&&f["type"]=="number"){s.settings_inputs.insert(key.into(),value.into());}else{return Err("unknown editable field".into());}
+                if cfg!(windows) && matches!(key, "width" | "height") {
+                    s.draft.as_mut().unwrap().resolution_mode = ResolutionMode::Manual;
+                }
                 s.settings_error.clear();s.settings_error_field.clear();
             }
             "settings.step" => {
@@ -944,6 +981,9 @@ impl Controller {
                 if key=="bitrateMbps"&&s.draft.as_ref().is_some_and(|p|p.bitrate_auto){return Err("请先关闭自动码率再修改手动值".into());}
                 let base=serde_json::to_value(s.draft.as_ref().unwrap()).unwrap()[key].as_i64().unwrap();let number=s.settings_inputs.get(key).and_then(|v|v.trim().parse::<i64>().ok()).unwrap_or(base);
                 let sign=match args["direction"].as_str(){Some("up")=>1,Some("down")=>-1,_=>return Err("direction required".into())};
+                if cfg!(windows) && matches!(key, "width" | "height") {
+                    s.draft.as_mut().unwrap().resolution_mode = ResolutionMode::Manual;
+                }
                 let value=(number+sign*meta["step"].as_i64().unwrap_or(1)).clamp(meta["min"].as_i64().unwrap(),meta["max"].as_i64().unwrap());s.settings_inputs.insert(key.into(),value.to_string());s.settings_error.clear();
             }
             "settings.network.edit" => {
@@ -976,10 +1016,32 @@ impl Controller {
                     value["width"] = v[0].clone();
                     value["height"] = v[1].clone();
                     s.settings_inputs.remove("width");s.settings_inputs.remove("height");
+                } else if key == "resolutionMode" {
+                    let mode: ResolutionMode = serde_json::from_value(args["value"].clone())
+                        .map_err(|_| "桌面分辨率模式无效")?;
+                    if mode.follows_screen() {
+                        // A partially edited number must not prevent switching back to native size.
+                        let mut manual = s.draft.as_ref().unwrap().clone();
+                        for (field, dimension) in [("width", &mut manual.width), ("height", &mut manual.height)] {
+                            if let Some(n) = s.settings_inputs.get(field).and_then(|s| s.trim().parse::<u32>().ok()) {
+                                *dimension = n;
+                            }
+                        }
+                        if manual.validate().is_ok() {
+                            value["width"] = json!(manual.width);
+                            value["height"] = json!(manual.height);
+                        }
+                        s.settings_inputs.remove("width");
+                        s.settings_inputs.remove("height");
+                    }
+                    value[key] = json!(mode);
                 } else if value.get(key).is_some() || key=="bitrateAuto" {
                     value[key] = args["value"].clone();s.settings_inputs.remove(key);
                 } else {
                     return Err("unknown profile option".into());
+                }
+                if cfg!(windows) && matches!(key, "resolution" | "width" | "height") {
+                    value["resolutionMode"] = json!(ResolutionMode::Manual);
                 }
                 let next: Profile = serde_json::from_value(value).map_err(|e| e.to_string())?;
                 next.validate()?;
@@ -1491,6 +1553,25 @@ mod tests {
         assert!(profile.gamepad_enabled);
         assert_eq!(serde_json::to_value(profile).unwrap()["gamepadEnabled"], true);
     }
+    #[test]
+    fn legacy_profiles_follow_the_panel_and_manual_resolution_survives_sync() {
+        let mut legacy = serde_json::to_value(Profile::default()).unwrap();
+        assert!(legacy.get("resolutionMode").is_none());
+        legacy["width"] = json!(3840);
+        legacy["height"] = json!(2160);
+        let mut profile: Profile = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(profile.resolution_mode.follows_screen());
+        profile.resolution_mode = ResolutionMode::Manual;
+        let encoded = serde_json::to_value(sync_model::ClientProfile::from_profile(&profile)).unwrap();
+        assert_eq!(encoded["resolutionMode"], "manual");
+        let decoded: sync_model::ClientProfile = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.to_profile(), profile);
+        for bad in [json!("auto"), json!(true), Value::Null] {
+            legacy["resolutionMode"] = bad;
+            assert!(serde_json::from_value::<Profile>(legacy.clone()).is_err());
+        }
+    }
+
     #[test]
     fn clipboard_sync_defaults_on_and_is_only_written_when_disabled() {
         let value = serde_json::to_value(Profile::default()).unwrap();

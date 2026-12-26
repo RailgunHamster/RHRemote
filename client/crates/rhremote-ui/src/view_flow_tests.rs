@@ -102,6 +102,40 @@ fn click_profile_category(f:&mut Flow,key:&str){
     let label=element.accessible_label().unwrap().to_string();assert_eq!(f.activate(element,&label,"settings.tab",key)["ok"],true);
 }
 
+#[cfg(windows)]
+#[test]
+fn desktop_resolution_follows_by_default_and_remembers_manual_edits() {
+    backend();
+    for (width, height) in [(720., 560.), (1180., 780.)] {
+        let mut f = Flow::new(width, height);
+        f.input("device.settings.open", "host");
+        assert!(f.ui.get_follow_screen());
+        let fields = f.ui.get_profile_fields();
+        let mode = fields.iter().find(|row| row.key == "resolutionMode").unwrap();
+        assert_eq!(mode.option_labels.row_data(0).unwrap(), "跟随本机屏幕");
+        assert_eq!(mode.option_labels.row_data(1).unwrap(), "手动指定");
+        assert_eq!(mode.selected_index, 0);
+        f.input("settings.set", "resolution=2560x1440");
+        assert!(!f.ui.get_follow_screen());
+        assert_eq!((f.ui.get_profile_width(), f.ui.get_profile_height()), (2560, 1440));
+        f.input("settings.input", "width=2880");
+        f.input("settings.set", "resolutionMode=screen");
+        assert!(f.ui.get_follow_screen());
+        assert_eq!(f.ui.get_profile_width(), 2880);
+        f.input("settings.input", "height=unfinished");
+        assert!(!f.ui.get_follow_screen());
+        f.input("settings.set", "resolutionMode=screen");
+        assert_eq!(f.click("保存", "settings.save", "")["ok"], true);
+        let p = f.controller.profile("host");
+        assert!(p.resolution_mode.follows_screen());
+        assert_eq!((p.width, p.height), (2880, 1440));
+        f.input("device.settings.open", "host");
+        f.input("settings.set", "resolutionMode=manual");
+        assert_eq!(f.click("保存", "settings.save", "")["ok"], true);
+        assert!(!f.controller.profile("host").resolution_mode.follows_screen());
+    }
+}
+
 #[test]
 fn automatic_bitrate_uses_real_controls_and_keeps_manual_edits_at_both_widths(){
     backend();

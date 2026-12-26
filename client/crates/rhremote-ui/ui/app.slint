@@ -940,6 +940,7 @@ export component MainWindow inherits Window {
     in property <bool> dark;
     in property <int> profile-width:2520;
     in property <int> profile-height:1680;
+    in property <bool> follow-screen;
     in property <int> fps:30;
     in property <int> bitrate:25;
     in property <bool> bitrate-auto;
@@ -1107,7 +1108,7 @@ export component MainWindow inherits Window {
                                 }
                                 Rectangle {background:Palette.surface;border-radius:10px;border-width:1px;border-color:Palette.line;preferred-height:spec-strip.preferred-height;
                                     spec-strip:=HorizontalLayout {padding:14px;spacing:16px;
-                                        DetailField {label:"分辨率";value:root.profile-width+" × "+root.profile-height;}
+                                        DetailField {label:"分辨率";value:root.follow-screen ? "跟随本机屏幕" : root.profile-width+" × "+root.profile-height;}
                                         Rectangle {width:1px;background:Palette.line;}
                                         DetailField {label:"帧率";value:root.fps+" FPS";}
                                         Rectangle {width:1px;background:Palette.line;}
@@ -1305,16 +1306,16 @@ export component MainWindow inherits Window {
                         }
                         if root.profile-tab=="video":VerticalLayout {spacing:6px;
                             if !root.narrow-profile:HorizontalLayout{spacing:6px;
-                                ActionButton{text:"720P";chosen:root.profile-width==1280 && root.profile-height==720;action-id:"settings.set";argument:"resolution=1280x720";}
-                                ActionButton{text:"1080P";chosen:root.profile-width==1920 && root.profile-height==1080;action-id:"settings.set";argument:"resolution=1920x1080";}
-                                ActionButton{text:"1440P";chosen:root.profile-width==2560 && root.profile-height==1440;action-id:"settings.set";argument:"resolution=2560x1440";}
-                                ActionButton{text:"平板";chosen:root.profile-width==2520 && root.profile-height==1680;action-id:"settings.set";argument:"resolution=2520x1680";}
-                                ActionButton{text:"4K";chosen:root.profile-width==3840 && root.profile-height==2160;action-id:"settings.set";argument:"resolution=3840x2160";}
+                                ActionButton{text:"720P";chosen:!root.follow-screen && root.profile-width==1280 && root.profile-height==720;action-id:"settings.set";argument:"resolution=1280x720";}
+                                ActionButton{text:"1080P";chosen:!root.follow-screen && root.profile-width==1920 && root.profile-height==1080;action-id:"settings.set";argument:"resolution=1920x1080";}
+                                ActionButton{text:"1440P";chosen:!root.follow-screen && root.profile-width==2560 && root.profile-height==1440;action-id:"settings.set";argument:"resolution=2560x1440";}
+                                ActionButton{text:"平板";chosen:!root.follow-screen && root.profile-width==2520 && root.profile-height==1680;action-id:"settings.set";argument:"resolution=2520x1680";}
+                                ActionButton{text:"4K";chosen:!root.follow-screen && root.profile-width==3840 && root.profile-height==2160;action-id:"settings.set";argument:"resolution=3840x2160";}
                                 Rectangle{horizontal-stretch:1;}
                             }
                             if root.narrow-profile:VerticalLayout{spacing:6px;
-                                HorizontalLayout{spacing:6px;ActionButton{text:"720P";chosen:root.profile-width==1280 && root.profile-height==720;action-id:"settings.set";argument:"resolution=1280x720";}ActionButton{text:"1080P";chosen:root.profile-width==1920 && root.profile-height==1080;action-id:"settings.set";argument:"resolution=1920x1080";}ActionButton{text:"1440P";chosen:root.profile-width==2560 && root.profile-height==1440;action-id:"settings.set";argument:"resolution=2560x1440";}Rectangle{horizontal-stretch:1;}}
-                                HorizontalLayout{spacing:6px;ActionButton{text:"平板";chosen:root.profile-width==2520 && root.profile-height==1680;action-id:"settings.set";argument:"resolution=2520x1680";}ActionButton{text:"4K";chosen:root.profile-width==3840 && root.profile-height==2160;action-id:"settings.set";argument:"resolution=3840x2160";}Rectangle{horizontal-stretch:1;}}
+                                HorizontalLayout{spacing:6px;ActionButton{text:"720P";chosen:!root.follow-screen && root.profile-width==1280 && root.profile-height==720;action-id:"settings.set";argument:"resolution=1280x720";}ActionButton{text:"1080P";chosen:!root.follow-screen && root.profile-width==1920 && root.profile-height==1080;action-id:"settings.set";argument:"resolution=1920x1080";}ActionButton{text:"1440P";chosen:!root.follow-screen && root.profile-width==2560 && root.profile-height==1440;action-id:"settings.set";argument:"resolution=2560x1440";}Rectangle{horizontal-stretch:1;}}
+                                HorizontalLayout{spacing:6px;ActionButton{text:"平板";chosen:!root.follow-screen && root.profile-width==2520 && root.profile-height==1680;action-id:"settings.set";argument:"resolution=2520x1680";}ActionButton{text:"4K";chosen:!root.follow-screen && root.profile-width==3840 && root.profile-height==2160;action-id:"settings.set";argument:"resolution=3840x2160";}Rectangle{horizontal-stretch:1;}}
                             }
                         }
                         for field in root.profile-fields: VerticalLayout{spacing:6px;

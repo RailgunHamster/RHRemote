@@ -297,7 +297,7 @@ Edit-Source 'moonlight-common-c/moonlight-common-c/src/RtspConnection.c' {param(
 Edit-Source 'app/streaming/session.h' {param($s)
     $s="#include <future>`n#include <tuple>`n#include <QJsonObject>`n#include `"gui/rhprobecache.h`"`n#include `"gui/rhwindowbridge.h`"`n"+$s
     $s=[regex]::Replace($s,'    static\r?\n    DecoderAvailability getDecoderAvailability','    DecoderAvailability getDecoderAvailability')
-    return (Replace-Once $s '    void execInternal();' "    std::future<QJsonObject> m_RhDisplayPreparation;`n    using RhProbeKey=std::tuple<SDL_Window*,int,int,int,int,int>;`n    RhProbeCache<RhProbeKey,IVideoDecoder> m_RhProbeCache;`n    RhWindowBridge m_RhWindowBridge;`n    int m_RhAudioProbeConfig=-1;`n    bool m_RhAudioProbeOk=false;`n    void execInternal();")
+    return (Replace-Once $s '    void execInternal();' "    QString m_RhClientOrigin;`n    std::future<QJsonObject> m_RhDisplayPreparation;`n    using RhProbeKey=std::tuple<SDL_Window*,int,int,int,int,int>;`n    RhProbeCache<RhProbeKey,IVideoDecoder> m_RhProbeCache;`n    RhWindowBridge m_RhWindowBridge;`n    int m_RhAudioProbeConfig=-1;`n    bool m_RhAudioProbeOk=false;`n    void execInternal();")
 }
 Edit-Source 'app/streaming/session.cpp' {param($s)
     # Older local baselines already include a placement override. Replace it with the current one.
@@ -305,7 +305,8 @@ Edit-Source 'app/streaming/session.cpp' {param($s)
     $s=Replace-Once $s '    SDL_Rect usableBounds;' @'
     // The Rust UI and SDL select displays independently. An explicit test
     // monitor must never silently fall back to the user's primary display.
-    const QString clientOrigin = qEnvironmentVariable("RHREMOTE_CLIENT_DISPLAY_ORIGIN");
+    const QString forcedOrigin = qEnvironmentVariable("RHREMOTE_CLIENT_DISPLAY_ORIGIN");
+    const QString clientOrigin = forcedOrigin.isEmpty() && !m_Window ? m_RhClientOrigin : forcedOrigin;
     if (!clientOrigin.isEmpty()) {
         const QStringList coordinates = clientOrigin.split(',');
         bool xOk=false,yOk=false;
@@ -317,9 +318,11 @@ Edit-Source 'app/streaming/session.cpp' {param($s)
                 if(SDL_GetDisplayBounds(i,&bounds)==0&&bounds.x==x&&bounds.y==y){selected=i;matches++;}
             }
         }
-        if(matches!=1)qFatal("RHRemote requested client display is absent or ambiguous; no primary fallback");
-        displayIndex=selected;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,"RHRemote selected client display: origin=%d,%d index=%d",x,y,selected);
+        if(matches!=1 && !forcedOrigin.isEmpty())qFatal("RHRemote requested client display is absent or ambiguous; no primary fallback");
+        if(matches==1){
+            displayIndex=selected;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,"RHRemote selected client display: origin=%d,%d index=%d",x,y,selected);
+        }
     }
     SDL_Rect usableBounds;
 '@
@@ -349,7 +352,7 @@ Edit-Source 'app/streaming/session.cpp' {param($s)
             m_StreamConfig.streamingRemotely=(mode=="tailscale"||mode=="internet"||mode=="transport")?STREAM_CFG_REMOTE:mode=="lan"?STREAM_CFG_LOCAL:STREAM_CFG_AUTO;
         }
 '@
-    $s=[regex]::Replace($s,'bool Session::initialize\(\)\r?\n\{',"bool Session::initialize()`n{`n    if(qEnvironmentVariable(`"RHREMOTE_PACKET_AUTO`")==`"1`")m_Preferences->packetSize=0;`n    m_RhDisplayPreparation=RhPreparation::start(m_Computer->activeAddress.address(),m_Computer->serverCert,m_Preferences->width,m_Preferences->height);")
+    $s=[regex]::Replace($s,'bool Session::initialize\(\)\r?\n\{',"bool Session::initialize()`n{`n    if(qEnvironmentVariable(`"RHREMOTE_PACKET_AUTO`")==`"1`")m_Preferences->packetSize=0;`n    m_RhDisplayPreparation=RhPreparation::start(m_Computer->activeAddress.address(),m_Computer->serverCert,m_Preferences->width,m_Preferences->height,m_RhClientOrigin);")
     $s=Replace-Once $s '    if (!chooseDecoder(vds, window, videoFormat, width, height, frameRate, false, false, true, decoder)) {' @'
     RhStatistics::Scope traceProbe("client_decoder_probe");
     const auto key=std::make_tuple(window,int(vds),videoFormat,width,height,frameRate);

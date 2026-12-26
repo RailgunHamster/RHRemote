@@ -44,7 +44,15 @@ mod tests {
     #[test]
     fn linux_profile_copy_preserves_desktop_settings() {
         let profile = crate::Profile::default();
-        assert_eq!(serde_json::to_value(crate::profile_fields(&profile,Some("linux"))).unwrap(), serde_json::to_value(crate::profile_fields(&profile,Some("windows"))).unwrap());
+        let linux = crate::profile_fields(&profile, Some("linux"));
+        let mut windows = crate::profile_fields(&profile, Some("windows"));
+        // Native monitor selection is Windows-only. All shared fields, including
+        // the last manual dimensions, must still agree in copy previews.
+        if cfg!(windows) {
+            let i = windows.iter().position(|f| f.key == "resolutionMode").unwrap();
+            assert_eq!(windows.remove(i).value, "跟随本机屏幕");
+        }
+        assert_eq!(serde_json::to_value(linux).unwrap(), serde_json::to_value(windows).unwrap());
         let catalog = crate::catalog();
         let action = catalog.as_array().unwrap().iter().find(|row| row["id"]=="device.connect").unwrap();
         assert!(action["platforms"].as_array().is_none_or(|values| values.iter().any(|value| value=="linux")));

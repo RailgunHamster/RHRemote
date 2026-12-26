@@ -30,6 +30,9 @@ fn apply_device_refresh(current:&mut [Device],before:&[Device],probed:Vec<Device
 
 #[path = "pair_preparation.rs"]
 mod pair_preparation;
+#[cfg(windows)]
+#[path = "client_display.rs"]
+mod client_display;
 use pair_preparation::PendingPair;
 #[cfg(all(test, windows))]
 #[path = "platform_frame_tests.rs"]
@@ -2029,6 +2032,10 @@ impl LaunchContext {
             serde_json::from_value(args["device"].clone()).map_err(|e| e.to_string())?;
         let profile: rhremote_core::Profile =
             serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let (profile, display_origin) = client_display::resolve(profile, args["window"].is_object())?;
+        #[cfg(windows)]
+        let p = &serde_json::to_value(&profile).map_err(|e| e.to_string())?;
         let trace = self
             .statistics
             .lock()
@@ -2072,6 +2079,8 @@ impl LaunchContext {
         let fps = p["fps"].to_string();
         let rate = (policy.bitrate_mbps * 1000).to_string();
         let mut command = self.command();
+        #[cfg(windows)]
+        command.env("RHREMOTE_LAUNCH_DISPLAY_ORIGIN", display_origin);
         command.env_remove("RHREMOTE_TEST_INITIAL_FAILURE");
         if args["nativeAttempt"] == 1 && std::env::var("RHREMOTE_TEST_MODE").as_deref() == Ok("1") {
             if let Some(failure) = args["testInitialFailure"].as_str() {

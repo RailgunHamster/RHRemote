@@ -59,7 +59,11 @@ inline QJsonObject request(const QString& host,const QSslCertificate& pinned,con
     const int split=data.indexOf("\r\n\r\n");if(split<0)return {{"ok",false},{"error","主机响应不完整"}};
     QJsonParseError error;const auto reply=QJsonDocument::fromJson(data.mid(split+4),&error);
     if(error.error!=QJsonParseError::NoError||!reply.isObject())return {{"ok",false},{"error","主机响应格式错误"}};
-    return reply.object();
+    auto object=reply.object();
+    // A paired RHRemote host explicitly rejected preparation. Preserve the
+    // optional-helper fallback only for hosts without this API.
+    if(path=="/v1/display/prepare" && object["ok"]==false)object["sizeError"]=true;
+    return object;
 }
 inline QJsonObject diagnose(const QString& host,const QSslCertificate& pinned) {
     auto info=request(host,pinned,"/v1/network");

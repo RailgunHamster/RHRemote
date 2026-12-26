@@ -33,7 +33,9 @@ pub fn fields(profile: &Profile, platform: Option<&str>) -> Vec<Field> {
             continue;
         }
         let value = &values[key];
-        let text = if key=="bitrateMbps" {
+        let text = if key == "resolutionMode" && profile.resolution_mode.follows_screen() {
+            "跟随本机屏幕".into()
+        } else if key=="bitrateMbps" {
             format!("{} Mbps{}",profile.bitrate_mbps,if profile.bitrate_auto{"（手动值，未启用）"}else{""})
         } else if meta["type"]=="bool" {
             let flag=value.as_bool().unwrap_or(false);
