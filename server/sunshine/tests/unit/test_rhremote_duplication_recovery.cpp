@@ -88,6 +88,42 @@ namespace {
     check(classify(false, 400ms) == frame::rebuild);
     check(classify(true, 0ms) == frame::ready);
     check(classify(true, 400ms) == frame::ready);
+    check(can_reopen(1, 0ms));
+    check(can_reopen(2, 399ms));
+    check(!can_reopen(1, 400ms));
+    check(!can_reopen(3, 1ms));
+  }
+
+  /** @brief A stalled or idle output must not repeatedly reopen DXGI on the capture thread. */
+  void verify_raster_retry() {
+    raster_retry retry;
+    auto now = raster_retry::clock::time_point {};
+    retry.entered(now);
+    check(!retry.due(now + 20s));
+    retry.changed(now);
+    check(!retry.due(now + 2s));
+    retry.changed(now + 1ms);
+    check(!retry.due(now + 2s));  // Two old frames, followed by an idle desktop.
+    now += 3s;
+    retry.entered(now);
+    retry.changed(now);
+    retry.changed(now + 499ms);
+    check(!retry.due(now + 499ms));
+    now += 500ms;
+    check(retry.due(now));
+    for (auto delay : {1s, 2s, 4s, 8s, 16s, 16s}) {
+      retry.failed(now);
+      now += delay;
+      check(!retry.due(now));
+      retry.changed(now - 2ms);
+      retry.changed(now - 1ms);
+      check(!retry.due(now - 1ms));
+      check(retry.due(now));
+    }
+    retry.entered(now);
+    retry.changed(now + 1s);
+    retry.changed(now + 2s);
+    check(retry.due(now + 2s));
   }
 
   /** @brief Sample a private in-memory DC with changing pixels and nonzero source coordinates. */
@@ -138,9 +174,14 @@ namespace {
   #ifdef RHREMOTE_DUPLICATION_STANDALONE
 int main() {
   verify_reopen();
+  verify_raster_retry();
   verify_raster();
 }
   #else
+TEST(RhRemoteDuplicationRecovery, RetryDuringActivityWithBoundedBackoff) {
+  verify_raster_retry();
+}
+
 TEST(RhRemoteDuplicationRecovery, DetectOnlyChangesInsideTheSelectedRectangle) {
   verify_raster();
 }

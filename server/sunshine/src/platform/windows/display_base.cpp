@@ -139,10 +139,11 @@ namespace platf::dxgi {
     const auto now = std::chrono::steady_clock::now();
     prefer_raster = recovering_since.has_value() || (last_loss && now - *last_loss <= 5s);
     last_loss = now;
-    if (!default_desktop || recovering_since || owner->capture_format == DXGI_FORMAT_UNKNOWN ||
+    if (!default_desktop || owner->capture_format == DXGI_FORMAT_UNKNOWN ||
         !owner->factory->IsCurrent() || FAILED(owner->device->GetDeviceRemovedReason())) {
       return false;
     }
+    if (recovering_since && !recovery::can_reopen(reopen_count, now - *recovering_since)) return false;
     RECT bounds {};
     if (!raster_bounds(bounds)) return false;
 
@@ -157,8 +158,29 @@ namespace platf::dxgi {
     if (!recovery::same_mode(original_mode, after) || !owner->factory->IsCurrent()) {
       return false;
     }
-    recovering_since = start;
+    // A second access loss can be transient too. Keep the original deadline,
+    // and give the new interface a chance to present before entering GDI.
+    if (!recovering_since) {
+      recovering_since = start;
+      reopen_count = 0;
+    }
+    ++reopen_count;
+    prefer_raster = false;
     return true;
+  }
+
+  capture_e duplication_t::poll_after_raster(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p) {
+    if (!dup) {
+      // The previous loss led to raster capture. Start a new, bounded attempt
+      // using the original desktop, monitor and mode checks.
+      recovering_since.reset();
+      last_loss.reset();
+      prefer_raster = false;
+      if (!recover_access()) return capture_e::reinit;
+    }
+    // Give DWM at most two refreshes on a 60 Hz desktop. A second full-screen
+    // BitBlt can take much longer than this, particularly on an indirect display.
+    return next_frame(frame_info, std::min(timeout, 34ms), res_p);
   }
 
   capture_e duplication_t::next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p) {

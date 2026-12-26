@@ -225,6 +225,7 @@ namespace platf::dxgi {
     if (!capture->init(bounds)) return false;
     dup.reset();
     raster = std::move(capture);
+    raster_retry.entered(now);
     capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
     BOOST_LOG(info) << "Using SDR raster capture for the selected monitor after desktop duplication stalled";
     return true;
@@ -251,6 +252,7 @@ namespace platf::dxgi {
     }
     if (!dup.raster_bounds(bounds)) return capture_e::reinit;
     if (!changed) return capture_e::timeout;
+    raster_retry.changed(std::chrono::steady_clock::now());
     if (!pull(image)) return capture_e::interrupted;
     img_info.RowPitch = width * 4;
     if (complete_img(image.get(), false)) return capture_e::error;
@@ -261,18 +263,46 @@ namespace platf::dxgi {
   }
 
   capture_e display_ddup_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
-    if (raster) return raster_snapshot(pull_free_image_cb, img_out, timeout, cursor_visible);
+    if (raster && !dup.dup && !raster_retry.due(std::chrono::steady_clock::now())) {
+      return raster_snapshot(pull_free_image_cb, img_out, timeout, cursor_visible);
+    }
     auto work = rhremote::capture_work::start(rh_capture_work_enabled);
     HRESULT status;
-    DXGI_OUTDUPL_FRAME_INFO frame_info;
+    DXGI_OUTDUPL_FRAME_INFO frame_info {};
 
     resource_t::pointer res_p {};
     capture_e capture_status;
     {
       rhremote::capture_work_scope scope(work, rhremote::capture_work_step::acquire);
-      capture_status = dup.next_frame(frame_info, timeout, &res_p);
+      capture_status = raster ? dup.poll_after_raster(frame_info, timeout, &res_p) : dup.next_frame(frame_info, timeout, &res_p);
     }
     resource_t res {res_p};
+
+    if (raster) {
+      if (capture_status != capture_e::ok || !res || !frame_info.LastPresentTime.QuadPart) {
+        // Even a pointer-only update can hold a DXGI frame. Never retain it
+        // while sampling the fallback or treat it as a recovered desktop.
+        const auto released = dup.release_frame(false);
+        if (capture_status != capture_e::timeout || released != capture_e::ok) {
+          dup.reset();
+          raster_retry.failed(std::chrono::steady_clock::now());
+        } else if (timeout == 0ms) {
+          // The pacing loop retries immediately with a nonzero wait budget.
+          return capture_e::timeout;
+        }
+        return raster_snapshot(pull_free_image_cb, img_out, timeout, cursor_visible);
+      }
+      RECT bounds {};
+      if (!dup.raster_bounds(bounds)) {
+        dup.reset();
+        return capture_e::reinit;
+      }
+      raster.reset();
+      texture.reset();
+      capture_format = DXGI_FORMAT_UNKNOWN;
+      cursor = {};
+      BOOST_LOG(info) << "Switched from SDR raster capture back to desktop duplication on the selected monitor";
+    }
 
     const bool missing_first = capture_status == capture_e::timeout && capture_format == DXGI_FORMAT_UNKNOWN &&
                                std::chrono::steady_clock::now() - initialized_at >= 800ms;

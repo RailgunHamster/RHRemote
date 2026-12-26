@@ -15,6 +15,7 @@
 #include <winrt/windows.graphics.capture.h>
 
 // local includes
+#include "duplication_recovery.h"
 #include "gdi_snapshot.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
@@ -614,6 +615,14 @@ namespace platf::dxgi {
      */
     capture_e next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p);
     /**
+     * @brief Reopen the same output while raster capture remains available.
+     * @param frame_info Metadata for a successfully acquired frame.
+     * @param timeout Maximum acquisition wait, further limited during recovery.
+     * @param res_p Receives the captured resource on success.
+     * @return The acquisition status or a request to rebuild the capture.
+     */
+    capture_e poll_after_raster(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p);
+    /**
      * @brief Reset the object to its initial empty state.
      *
      * @param dup_p Dup p.
@@ -640,6 +649,7 @@ namespace platf::dxgi {
     DXGI_OUTDUPL_DESC original_mode {};  ///< Capture mode of the original healthy interface.
     bool default_desktop {};  ///< Original duplication was created on the normal interactive desktop.
     std::optional<std::chrono::steady_clock::time_point> recovering_since;  ///< Reopen time until a real presentation arrives.
+    unsigned reopen_count {};  ///< Successful reopens without an intervening desktop presentation.
 
     /** @brief Duplicate the original output once with the original capture formats. */
     HRESULT open();
@@ -681,6 +691,7 @@ namespace platf::dxgi {
     cursor_t cursor;  ///< Cursor.
   private:
     std::unique_ptr<gdi_snapshot_t> raster;  ///< Session-local fallback for a stalled SDR CPU capture.
+    recovery::raster_retry raster_retry;  ///< Retry desktop duplication during sustained activity.
     std::chrono::steady_clock::time_point initialized_at {}, next_sample {}, next_raster_attempt {};  ///< Initial presentation, sample cadence and retry bounds.
     /** @brief Switch only when the current monitor, dimensions and desktop permit SDR raster capture. */
     bool start_raster();
