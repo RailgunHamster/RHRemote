@@ -78,6 +78,23 @@ pub fn run(helper: &Path, request: Value) -> Result<Value, String> {
     run_for_peer(helper, request, None, &[])
 }
 
+#[cfg(windows)]
+fn retry_after_driver_failure<T>(
+    mut prepare: impl FnMut() -> Result<T, String>,
+    failed: impl FnOnce() -> Option<String>,
+    recover: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<T, String> {
+    let result = prepare();
+    if result.is_ok() {
+        return result;
+    }
+    let Some(id) = failed() else {
+        return result;
+    };
+    recover(&id)?;
+    prepare()
+}
+
 #[cfg(not(target_os="linux"))]
 pub fn run_for_peer(helper: &Path, request: Value, sunshine_port: Option<u16>, peer_id: &[u8]) -> Result<Value, String> {
     let started = std::time::Instant::now();
@@ -148,7 +165,23 @@ pub fn run_for_peer(helper: &Path, request: Value, sunshine_port: Option<u16>, p
         let has_real_physical = value["beforePhysicals"]
             .as_array()
             .is_some_and(|a| !a.is_empty());
-        value = match setup_sudovda() {
+        // A user-mode driver crash can leave an installed adapter offline either
+        // before device open or between monitor creation and capture validation.
+        // Retry the entire transaction once, only after verified idle recovery.
+        let prepared = if let Some(port) = sunshine_port {
+            retry_after_driver_failure(setup_sudovda, crate::sudovda::failed_sudovda, |id| {
+                crate::sudovda::check_reservation(peer_id)?;
+                crate::updates::windows::with_idle_streams(
+                    &crate::updates::windows::root()?,
+                    port,
+                    std::time::Duration::ZERO,
+                    || crate::sudovda::recover_failed_sudovda(id),
+                )
+            })
+        } else {
+            setup_sudovda()
+        };
+        value = match prepared {
             Ok(v) => v,
             Err(err)
                 if initial_req["mode"] == "auto"
@@ -357,6 +390,48 @@ pub fn capture_order() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn healthy_display_or_unrelated_failure_skips_recovery() {
+        assert_eq!(
+            retry_after_driver_failure(|| Ok(7), || panic!("unexpected probe"), |_| panic!()),
+            Ok(7)
+        );
+        assert_eq!(
+            retry_after_driver_failure(|| Err::<(), _>("no output".into()), || None, |_| panic!()),
+            Err("no output".into())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn device_recovery_retries_once_only_when_allowed() {
+        for (allowed, fixed, expected) in [
+            (false, false, Err("active stream".into())),
+            (true, false, Err("verify failed".into())),
+            (true, true, Ok(())),
+        ] {
+            let mut attempts = 0;
+            let result = retry_after_driver_failure(
+                || {
+                    attempts += 1;
+                    if attempts == 2 && fixed {
+                        Ok(())
+                    } else {
+                        Err("verify failed".into())
+                    }
+                },
+                || Some("device".into()),
+                |id| {
+                    assert_eq!(id, "device");
+                    allowed.then_some(()).ok_or_else(|| "active stream".into())
+                },
+            );
+            assert_eq!(result, expected);
+            assert_eq!(attempts, if allowed { 2 } else { 1 });
+        }
+    }
     #[test]
     fn validates_resolution_and_rejects_arbitrary_commands() {
         assert!(
