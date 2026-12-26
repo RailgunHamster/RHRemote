@@ -33,6 +33,48 @@ def cadence(stamps):
             "over_100ms": sum(v > 100 for v in gaps)}
 
 
+def source_progress(frames, by_frame, received, lo, hi):
+    """Measure progress at render return. Source IDs identify captures, not pixel differences."""
+    seen = set()
+    changes = []
+    unknown = 0
+    rendered = []
+    for frame in frames:
+        n = frame["frame"]
+        if n not in received or "encode_begin_us" not in frame:
+            continue
+        stamp = by_frame[n]["events"].get("render_return")
+        if stamp is not None and lo <= stamp <= hi:
+            rendered.append((stamp, n, frame))
+    for stamp, _, frame in sorted(rendered, key=lambda item: item[:2]):
+        if not frame.get("metadata_known"):
+            unknown += 1
+            continue
+        source_id = frame.get("source")
+        # A repeat can be the first copy to reach the renderer after packet loss.
+        # Zero is the encoder's priming frame. Never count it as a capture.
+        if source_id and source_id not in seen:
+            changes.append(stamp)
+            seen.add(source_id)
+    boundaries = [lo, *changes, hi]
+    gaps = [(b - a) / 1000 for a, b in zip(boundaries, boundaries[1:])]
+    return {"render_returns": len(rendered), "unknown_metadata": unknown,
+            "distinct_capture_ids": len(changes), "captures_per_s": len(changes) * 1e6 / (hi - lo),
+            "longest_gap_ms": max(gaps), "gaps_over_200ms": sum(gap > 200 for gap in gaps),
+            "gaps_at_least_1s": sum(gap >= 1000 for gap in gaps),
+            "scope": "First render return for each observed capture ID, with both window edges. Static content can legitimately have long gaps."}
+
+
+def motion_check(result, limit_ms):
+    """Optional bound for a controlled continuous motion load, independent of file completeness."""
+    if not math.isfinite(limit_ms) or limit_ms <= 0:
+        raise ValueError("Expected a positive finite source gap limit")
+    progress = result["client_source_progress"]
+    valid = result["window_host_complete"] and not progress["unknown_metadata"]
+    passed = bool(valid and progress["distinct_capture_ids"] >= 2 and progress["longest_gap_ms"] <= limit_ms)
+    return {"limit_ms": limit_ms, "passed": passed, "valid_metadata": valid}
+
+
 def analyze(case, events, host_rows, parse_issues=None):
     lo, hi = case["measurementStartUs"], case["measurementEndUs"]
     if any(type(v) not in (int, float) or not math.isfinite(v) for v in (lo, hi)) or hi <= lo:
@@ -144,6 +186,7 @@ def analyze(case, events, host_rows, parse_issues=None):
             "host_metrics_ms": scoped["metrics_ms"], "host_sender_cadence": sender_cadence,
             "host_capture_callbacks_inside_send_span": cadence(r["at_us"] for r in captures_inside),
             "host_fresh_submissions": scoped["fresh_submissions"], "host_repeat_submissions": scoped["repeat_or_priming_submissions"],
+            "client_source_progress": source_progress(frames, by_frame, received, lo, hi),
             "client_cadence": client_cadence, "client_metrics_ms": metrics, "client_frame_drops": dict(drops),
             "host_encoded_mbps": host_encoded * 8 / seconds / 1e6, "host_udp_payload_mbps": host_payload * 8 / seconds / 1e6,
             "udp_payload_to_encoded_ratio": host_payload / host_encoded if host_encoded else None,
@@ -162,6 +205,8 @@ def main():
     parser.add_argument("case", type=Path)
     parser.add_argument("--host", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--max-source-gap-ms", type=float,
+                        help="For continuous motion only. Fail if rendered capture IDs stall beyond this limit or evidence is insufficient.")
     args = parser.parse_args()
     case = json.loads(args.case.read_text(encoding="utf-8-sig"))
     if case["result"] != "PASS":
@@ -188,6 +233,8 @@ def main():
     if not rows or rows[0].get("client_id") != root.name:
         raise ValueError("Host file belongs to another client run")
     result = analyze(case, events, rows, parse_issues)
+    if args.max_source_gap_ms is not None:
+        result["motion_check"] = motion_check(result, args.max_source_gap_ms)
     result["host_input"] = identity
     result["case_file"] = str(args.case.resolve())
     destination = args.output or args.case.with_suffix(".window.json")
@@ -196,8 +243,12 @@ def main():
                       "whole_host_trace_complete": result["whole_host_trace_complete"],
                       "source_comparison_eligible": result["source"]["comparison_eligible"],
                       "client_render": result["client_cadence"]["render_return"],
+                      "client_source_progress": result["client_source_progress"],
+                      "motion_check": result.get("motion_check"),
                       "host_send": result["host_sender_cadence"]["send_return"],
                       "host_udp_payload_mbps": result["host_udp_payload_mbps"]}, indent=2))
+    if "motion_check" in result and not result["motion_check"]["passed"]:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

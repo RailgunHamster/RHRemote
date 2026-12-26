@@ -37,6 +37,41 @@ def case_and_frames():
 
 
 class MediaWindowAnalysisTest(unittest.TestCase):
+    def test_reports_motion_separately_from_transport_and_uses_both_edges(self):
+        case, events, rows = case_and_frames()
+        result = analysis.analyze(case, events, rows)
+        progress = result["client_source_progress"]
+        self.assertEqual(progress["distinct_capture_ids"], 2)
+        self.assertEqual(progress["longest_gap_ms"], 79.1)
+        self.assertTrue(analysis.motion_check(result, 80)["passed"])
+        self.assertFalse(analysis.motion_check(result, 79)["passed"])
+        case["measurementStartUs"] -= 2000000
+        result = analysis.analyze(case, events, rows)
+        self.assertEqual(result["client_source_progress"]["gaps_at_least_1s"], 1)
+        self.assertFalse(analysis.motion_check(result, 1000)["passed"])
+
+    def test_repeated_captures_do_not_hide_a_freeze_or_add_priming_frames(self):
+        frames = [dict(frame=n, encode_begin_us=1, metadata_known=True, source=source)
+                  for n, source in enumerate([0, 1, 1, 1, 2], 1)]
+        times = {n: {"events": {"render_return": n * 400000}} for n in range(1, 6)}
+        progress = analysis.source_progress(frames, times, set(times), 0, 2000000)
+        self.assertEqual(progress["render_returns"], 5)
+        self.assertEqual(progress["distinct_capture_ids"], 2)
+        self.assertEqual(progress["longest_gap_ms"], 1200)
+        self.assertEqual(progress["gaps_at_least_1s"], 1)
+
+    def test_no_render_or_incomplete_metadata_cannot_pass_motion_check(self):
+        result = analysis.analyze(*case_and_frames())
+        result["client_source_progress"]["unknown_metadata"] = 1
+        self.assertFalse(analysis.motion_check(result, 200)["passed"])
+        case, events, rows = case_and_frames()
+        result = analysis.analyze(case, [e for e in events if e["event"] != "render_return"], rows)
+        self.assertEqual(result["client_source_progress"]["longest_gap_ms"], 100)
+        self.assertFalse(analysis.motion_check(result, 200)["passed"])
+        for invalid in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                analysis.motion_check(result, invalid)
+
     def test_qsv_call_profiles_retain_backend_domain_in_the_aligned_window(self):
         case,events,rows=case_and_frames()
         rows[0]['encoder_work_schema']=analysis.host.ENCODER_WORK_SCHEMA
