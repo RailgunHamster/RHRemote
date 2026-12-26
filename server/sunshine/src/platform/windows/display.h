@@ -540,6 +540,9 @@ namespace platf::dxgi {
    */
   class display_vram_t: public display_base_t, public std::enable_shared_from_this<display_vram_t> {
   public:
+    /** @brief Validate the WGC texture against this encoder's existing format and copy into the normal image pool. */
+    capture_e copy_wgc_frame(const pull_free_image_cb_t &pull, std::shared_ptr<platf::img_t> &image, texture2d_t &source, uint64_t timestamp);
+
     /**
      * @brief Allocate an image buffer compatible with this display backend.
      *
@@ -639,6 +642,15 @@ namespace platf::dxgi {
 
     /** @brief Prove that an SDR raster sample still refers to the original normal desktop and output. */
     bool raster_bounds(RECT &bounds) const;
+
+    /** @brief Return only a successfully reopened and still identical interactive output. */
+    const DXGI_OUTPUT_DESC *reopened_monitor() const {
+      RECT bounds {};
+      return recovering_since && dup && !has_frame && raster_bounds(bounds) &&
+                 SUCCEEDED(owner->device->GetDeviceRemovedReason()) ?
+               &original_output :
+               nullptr;
+    }
     bool prefer_raster {};  ///< Repeated loss or a reopened duplication that never presented.
     ~duplication_t();
 
@@ -648,7 +660,8 @@ namespace platf::dxgi {
     std::optional<std::chrono::steady_clock::time_point> last_loss;  ///< Distinguish transient and recurring interface loss.
     DXGI_OUTDUPL_DESC original_mode {};  ///< Capture mode of the original healthy interface.
     bool default_desktop {};  ///< Original duplication was created on the normal interactive desktop.
-    std::optional<std::chrono::steady_clock::time_point> recovering_since;  ///< Reopen time until a real presentation arrives.
+    std::optional<std::chrono::steady_clock::time_point> recovering_since;  ///< Start of the bounded batch of reopen attempts.
+    std::chrono::steady_clock::time_point opened_at {};  ///< Start of the first-presentation wait for this interface.
     unsigned reopen_count {};  ///< Successful reopens without an intervening desktop presentation.
 
     /** @brief Duplicate the original output once with the original capture formats. */
@@ -746,6 +759,12 @@ namespace platf::dxgi {
     texture2d_t old_surface_delayed_destruction;  ///< Old surface delayed destruction.
     std::chrono::steady_clock::time_point old_surface_timestamp;  ///< Old surface timestamp.
     std::variant<std::monostate, texture2d_t, std::shared_ptr<platf::img_t>> last_frame_variant;  ///< Last frame variant.
+
+  private:
+    bool tried_monitor {};  ///< At most one worker launch per live duplication session.
+    std::optional<std::chrono::steady_clock::time_point> monitor_started;  ///< Bound the initial wait for real pixels.
+    /** @brief On the affected adapter try a same-monitor replacement without resetting the encoder. */
+    void try_monitor_recovery();
   };
 
   /**

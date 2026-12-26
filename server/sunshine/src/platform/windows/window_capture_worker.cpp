@@ -98,8 +98,43 @@ namespace platf::window_capture {
       return (std::uint64_t(std::uint32_t(value.HighPart)) << 32) | value.LowPart;
     }
 
-    /** @brief Check the HWND lifetime marker before every published frame. @param request Immutable target identity. @return Original window still exists and is not minimized. */
+    /** @brief Require an ordinary interactive desktop and an unchanged monitor before publishing. */
+    bool same_monitor(const wire::request &request, std::uint32_t *stage = nullptr) {
+      if (stage) {
+        *stage = 11;
+      }
+      const auto input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+      if (!input) {
+        return false;
+      }
+      wchar_t name[32] {};
+      DWORD needed = 0;
+      const auto normal = GetUserObjectInformationW(input, UOI_NAME, name, sizeof(name), &needed) && _wcsicmp(name, L"Default") == 0;
+      CloseDesktop(input);
+      MONITORINFOEXW info {};
+      info.cbSize = sizeof(info);
+      const auto handle = reinterpret_cast<HMONITOR>(static_cast<std::uintptr_t>(request.monitor));
+      if (!normal || !GetMonitorInfoW(handle, &info)) {
+        return false;
+      }
+      if (stage) {
+        *stage = 12;
+      }
+      if (wcscmp(info.szDevice, reinterpret_cast<const wchar_t *>(request.display.data())) != 0) {
+        return false;
+      }
+      if (stage) {
+        *stage = 13;
+      }
+      return info.rcMonitor.right - info.rcMonitor.left == static_cast<LONG>(request.width) &&
+             info.rcMonitor.bottom - info.rcMonitor.top == static_cast<LONG>(request.height);
+    }
+
+    /** @brief Verify the exact monitor or the original HWND lifetime marker before every published frame. */
     bool live(const wire::request &request) {
+      if (request.monitor) {
+        return same_monitor(request);
+      }
       const auto window = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(request.window));
       DWORD process = 0;
       return IsWindow(window) && !IsIconic(window) && GetWindowThreadProcessId(window, &process) && process == request.process &&
@@ -130,9 +165,24 @@ namespace platf::window_capture {
           winrt::throw_hresult(E_INVALIDARG);
         }
         const auto request = receive<wire::request>(input);
-        if (!wire::valid(request) || !live(request)) {
+        if (!wire::valid(request)) {
           winrt::throw_hresult(E_INVALIDARG);
         }
+        if (request.monitor) {
+          // The private worker starts before the normal display backend sets DPI awareness.
+          // Use the parent's physical coordinates throughout this monitor-only worker.
+          stage = 10;
+          check(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != nullptr);
+          if (!same_monitor(request, &stage)) {
+            winrt::throw_hresult(E_INVALIDARG);
+          }
+          // Keep the worker's message pump responsive when background compilers
+          // occupy all cores. Do not change the priority of other user processes.
+          SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        } else if (!live(request)) {
+          winrt::throw_hresult(E_INVALIDARG);
+        }
+        stage = 1;
         apartment_t apartment;
         if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
           winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
@@ -161,14 +211,24 @@ namespace platf::window_capture {
         winrt::check_hresult(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put()));
         winrt::com_ptr<IDXGIDevice> dxgi;
         winrt::check_hresult(device->QueryInterface(IID_IDXGIDevice, dxgi.put_void()));
+        if (request.monitor) {
+          dxgi->SetGPUThreadPriority(5);
+        }
         winrt::com_ptr<IInspectable> wrapped;
         winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), wrapped.put()));
         const auto graphics = wrapped.as<winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice>();
         stage = 3;
         const auto interop = winrt::get_activation_factory<winrt::Windows::Graphics::Capture::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         winrt::Windows::Graphics::Capture::GraphicsCaptureItem item {nullptr};
-        winrt::check_hresult(interop->CreateForWindow(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(request.window)), winrt::guid_of<winrt::Windows::Graphics::Capture::IGraphicsCaptureItem>(), winrt::put_abi(item)));
+        if (request.monitor) {
+          winrt::check_hresult(interop->CreateForMonitor(reinterpret_cast<HMONITOR>(static_cast<std::uintptr_t>(request.monitor)), winrt::guid_of<winrt::Windows::Graphics::Capture::IGraphicsCaptureItem>(), winrt::put_abi(item)));
+        } else {
+          winrt::check_hresult(interop->CreateForWindow(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(request.window)), winrt::guid_of<winrt::Windows::Graphics::Capture::IGraphicsCaptureItem>(), winrt::put_abi(item)));
+        }
         const auto size = item.Size();
+        if (request.monitor && (size.Width != static_cast<int>(request.width) || size.Height != static_cast<int>(request.height))) {
+          winrt::throw_hresult(E_INVALIDARG);
+        }
         if (!wire::geometry(size.Width, size.Height, request.format) || !live(request)) {
           winrt::throw_hresult(E_INVALIDARG);
         }
@@ -215,12 +275,14 @@ namespace platf::window_capture {
           }
         } capture {session, pool, event};
 
-        try {
-          session.IncludeSecondaryWindows(false);
-        } catch (const winrt::hresult_error &) {}
-        try {
-          session.IsBorderRequired(false);
-        } catch (const winrt::hresult_error &) {}
+        if (!request.monitor) {
+          try {
+            session.IncludeSecondaryWindows(false);
+          } catch (const winrt::hresult_error &) {}
+          try {
+            session.IsBorderRequired(false);
+          } catch (const winrt::hresult_error &) {}
+        }
         try {
           session.MinUpdateInterval(std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>(10000000 / request.fps));
         } catch (const winrt::hresult_error &) {}
@@ -240,7 +302,7 @@ namespace platf::window_capture {
         bool stopped = false;
         stage = 6;
         while (!stopped) {
-          const auto signal = WaitForMultipleObjects(2, waits, FALSE, 200);
+          const auto signal = WaitForMultipleObjects(2, waits, FALSE, wire::wait_ms(request.monitor != 0, !!pending));
           if (signal == WAIT_FAILED) {
             winrt::throw_last_error();
           }
@@ -370,6 +432,7 @@ namespace platf::window_capture {
   struct broker_t::impl_t {
     handle_t process, job, input, output, notify, wake;  ///< Only this owned worker can be retired.
     target_ptr target;  ///< Original authenticated selector lifetime.
+    std::optional<wire::request> desktop;  ///< Desktop-only target. Never substituted for a missing window.
     winrt::com_ptr<ID3D11DeviceContext> context;  ///< Flush copies before releasing GPU ownership.
     winrt::com_ptr<ID3D11Texture2D> texture;  ///< Opened through a handle duplicated from this child only.
     winrt::com_ptr<IDXGIKeyedMutex> mutex;  ///< One outstanding frame at a time, no frame queue growth.
@@ -450,9 +513,17 @@ namespace platf::window_capture {
   broker_t::~broker_t() = default;
 
   std::shared_ptr<broker_t> broker_t::start(ID3D11Device *device, target_ptr target, DXGI_FORMAT format, int fps) {
+    return launch(device, std::move(target), nullptr, format, fps);
+  }
+
+  std::shared_ptr<broker_t> broker_t::start_monitor(ID3D11Device *device, const DXGI_OUTPUT_DESC &monitor, DXGI_FORMAT format, int fps) {
+    return launch(device, {}, &monitor, format, fps);
+  }
+
+  std::shared_ptr<broker_t> broker_t::launch(ID3D11Device *device, target_ptr target, const DXGI_OUTPUT_DESC *monitor, DXGI_FORMAT format, int fps) {
     const auto began = clock::now();
     try {
-      if (!capture_context::is_system_process() || !target || !target->alive() || !device) {
+      if (!capture_context::is_system_process() || !device || (monitor ? target || !monitor->AttachedToDesktop || !monitor->Monitor : !target || !target->alive())) {
         winrt::throw_hresult(E_INVALIDARG);
       }
       auto state = std::make_unique<impl_t>();
@@ -465,18 +536,27 @@ namespace platf::window_capture {
       DXGI_ADAPTER_DESC desc {};
       winrt::check_hresult(adapter->GetDesc(&desc));
       wire::request request {};
-      request.window = reinterpret_cast<std::uintptr_t>(target->window);
-      request.marker = target->marker;
-      request.process = target->process;
       request.adapter = pack(desc.AdapterLuid);
       request.format = format;
       request.fps = fps;
-      const auto &property = target->marker_property();
-      if (property.size() >= request.property.size()) {
-        winrt::throw_hresult(E_INVALIDARG);
+      if (monitor) {
+        request.monitor = reinterpret_cast<std::uintptr_t>(monitor->Monitor);
+        request.width = monitor->DesktopCoordinates.right - monitor->DesktopCoordinates.left;
+        request.height = monitor->DesktopCoordinates.bottom - monitor->DesktopCoordinates.top;
+        const auto end = std::find(std::begin(monitor->DeviceName), std::end(monitor->DeviceName), L'\0');
+        std::copy(std::begin(monitor->DeviceName), end, request.display.begin());
+        state->desktop = request;
+      } else {
+        request.window = reinterpret_cast<std::uintptr_t>(target->window);
+        request.marker = target->marker;
+        request.process = target->process;
+        const auto &property = target->marker_property();
+        if (property.size() >= request.property.size()) {
+          winrt::throw_hresult(E_INVALIDARG);
+        }
+        std::copy(property.begin(), property.end(), request.property.begin());
       }
-      std::copy(property.begin(), property.end(), request.property.begin());
-      if (!wire::valid(request)) {
+      if (!wire::valid(request) || (monitor && !same_monitor(request))) {
         winrt::throw_hresult(E_INVALIDARG);
       }
       SECURITY_ATTRIBUTES inherit {sizeof(inherit), nullptr, TRUE};
@@ -533,7 +613,8 @@ namespace platf::window_capture {
       startup.StartupInfo.lpDesktop = const_cast<wchar_t *>(L"winsta0\\default");
       startup.lpAttributeList = attributes;
       PROCESS_INFORMATION child {};
-      check(CreateProcessAsUserW(user, executable, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, environment, nullptr, &startup.StartupInfo, &child));
+      const DWORD priority = monitor ? ABOVE_NORMAL_PRIORITY_CLASS : 0;
+      check(CreateProcessAsUserW(user, executable, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | priority, environment, nullptr, &startup.StartupInfo, &child));
       state->process.value = child.hProcess;
       handle_t thread(child.hThread);
       if (!AssignProcessToJobObject(state->job.value, state->process.value)) {
@@ -566,8 +647,12 @@ namespace platf::window_capture {
       state->width = reply->width;
       state->height = reply->height;
       state->format = format;
-      target->width = state->width;
-      target->height = state->height;
+      if (target) {
+        target->width = state->width;
+        target->height = state->height;
+      } else if (reply->width != request.width || reply->height != request.height || !same_monitor(request)) {
+        winrt::throw_hresult(E_INVALIDARG);
+      }
       BOOST_LOG(info) << "RHREMOTE_WINDOW_WORKER ready elapsed_us=" << std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - began).count() << " width=" << state->width << " height=" << state->height;
       return std::shared_ptr<broker_t>(new broker_t(std::move(state)));
     } catch (const winrt::hresult_error &failure) {
@@ -585,16 +670,21 @@ namespace platf::window_capture {
   capture_e broker_t::next(std::chrono::milliseconds timeout, ID3D11Texture2D **out, std::uint64_t &time) {
     *out = nullptr;
     try {
-      if (!impl->release() || impl->target->state() != "ready") {
+      if (!impl->release() || (impl->target && impl->target->state() != "ready")) {
         return capture_e::error;
+      }
+      if (impl->desktop && !same_monitor(*impl->desktop)) {
+        return capture_e::reinit;
       }
       const auto reply = impl->pending_reply ? impl->pending_reply : impl->read(timeout);
       if (!reply) {
         return capture_e::timeout;
       }
       if (reply->type == wire::kind::resized) {
-        impl->target->width = reply->width;
-        impl->target->height = reply->height;
+        if (impl->target) {
+          impl->target->width = reply->width;
+          impl->target->height = reply->height;
+        }
         return capture_e::reinit;
       }
       if (reply->type != wire::kind::frame || reply->width != static_cast<unsigned>(impl->width) || reply->height != static_cast<unsigned>(impl->height) || reply->format != static_cast<unsigned>(impl->format) || reply->sequence <= impl->sequence) {
@@ -611,6 +701,10 @@ namespace platf::window_capture {
         return capture_e::error;
       }
       impl->held = true;
+      if (impl->desktop && !same_monitor(*impl->desktop)) {
+        impl->release();
+        return capture_e::reinit;
+      }
       impl->pending_reply.reset();
       impl->sequence = reply->sequence;
       time = reply->timestamp;

@@ -20,12 +20,16 @@ namespace platf::window_capture {
     std::unique_ptr<impl_t> impl;  ///< Pimpl permits use from the display interface.
     /** @brief Construct only after a validated startup. @param value Owned implementation. */
     explicit broker_t(std::unique_ptr<impl_t> value);
+    /** @brief Launch one worker for exactly one verified source. */
+    static std::shared_ptr<broker_t> launch(ID3D11Device *device, target_ptr target, const DXGI_OUTPUT_DESC *monitor, DXGI_FORMAT format, int fps);
 
   public:
     /** @brief Retire only this worker; never stop a service or other application. */
     ~broker_t();
     /** @brief Spawn the logged-on user's worker on the exact device/target. @param device Capture GPU. @param target Selected lifetime. @param format Required DXGI format. @param fps Frame rate. @return Ready broker or no broker on explicit failure. */
     static std::shared_ptr<broker_t> start(ID3D11Device *device, target_ptr target, DXGI_FORMAT format, int fps);
+    /** @brief Launch desktop capture in the interactive session for this exact DXGI output. */
+    static std::shared_ptr<broker_t> start_monitor(ID3D11Device *device, const DXGI_OUTPUT_DESC &monitor, DXGI_FORMAT format, int fps);
     /** @brief Geometry acknowledged by the worker. @return Physical content dimensions. */
     std::pair<int, int> size() const;
     /** @brief Acquire one protected shared GPU frame. @param timeout Maximum wait. @param out Retained texture. @param time System-relative frame time. @return Capture state; never a desktop fallback. */

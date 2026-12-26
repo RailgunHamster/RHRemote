@@ -32,17 +32,28 @@ namespace platf::dxgi::recovery {
     rebuild
   };
 
-  /** @brief Bound pointer-only and idle waits on the newly opened interface. */
+  /** @brief Bound pointer-only and idle waits from the end of DuplicateOutput, not its start. */
   inline frame classify(bool presented, std::chrono::steady_clock::duration elapsed) {
     if (presented) {
       return frame::ready;
     }
-    return elapsed < std::chrono::milliseconds(400) ? frame::wait : frame::rebuild;
+    return elapsed < std::chrono::milliseconds(850) ? frame::wait : frame::rebuild;
   }
 
   /** @brief Bound consecutive losses even if DuplicateOutput succeeds without a presentation. */
   inline bool can_reopen(unsigned openings, std::chrono::steady_clock::duration elapsed) {
-    return openings < 3 && classify(false, elapsed) == frame::wait;
+    return openings < 4 && elapsed < std::chrono::milliseconds(1250);
+  }
+
+  /** @brief Avoid real-time GPU priority on the Arc B580 to allow desktop composition to progress. */
+  inline bool share_gpu(UINT vendor, UINT device) {
+    return vendor == 0x8086 && device == 0xe20b;
+  }
+
+  /** @brief Only switch an automatic SDR desktop stream whose existing textures can be reused without conversion. */
+  inline bool compatible_monitor(bool automatic, bool window, DXGI_FORMAT format, DXGI_MODE_ROTATION rotation) {
+    return automatic && !window && format == DXGI_FORMAT_B8G8R8A8_UNORM &&
+           (rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED);
   }
 
   /** @brief Probe only while the fallback is delivering changes. Back off if duplication keeps failing. */

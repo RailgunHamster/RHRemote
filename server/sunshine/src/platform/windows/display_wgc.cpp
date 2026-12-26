@@ -107,6 +107,19 @@ namespace platf::dxgi {
    * @return 0 on success, -1 on failure.
    */
   int wgc_capture_t::init(display_base_t *display, const ::video::config_t &config) {
+    if (!display->window_target && !display->window_broker && capture_context::is_system_process()) {
+      DXGI_OUTPUT_DESC output {};
+      if (FAILED(display->output->GetDesc(&output))) {
+        return -1;
+      }
+      const auto format = config.dynamicRange ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+      display->window_broker = platf::window_capture::broker_t::start_monitor(display->device.get(), output, format, config.framerate);
+      if (!display->window_broker) {
+        BOOST_LOG(warning) << "Capture monitor: interactive WGC is unavailable";
+        return -1;
+      }
+      BOOST_LOG(info) << "Capture monitor: interactive WGC ready";
+    }
     if (display->window_broker) {
       window_broker = display->window_broker;
       window_target = display->window_target;

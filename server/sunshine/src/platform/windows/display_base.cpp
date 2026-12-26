@@ -143,19 +143,28 @@ namespace platf::dxgi {
         !owner->factory->IsCurrent() || FAILED(owner->device->GetDeviceRemovedReason())) {
       return false;
     }
-    if (recovering_since && !recovery::can_reopen(reopen_count, now - *recovering_since)) return false;
+    if (recovering_since && !recovery::can_reopen(reopen_count, now - *recovering_since)) {
+      BOOST_LOG(info) << "Capture recovery: reopen limit reached after " << reopen_count << " attempts";
+      return false;
+    }
     RECT bounds {};
     if (!raster_bounds(bounds)) return false;
 
     // Windows requires releasing the invalid interface before duplicating the same output again.
     DXGI_OUTDUPL_DESC after {};
-    dup.reset();
     const auto start = std::chrono::steady_clock::now();
-    if (FAILED(open())) {
+    dup.reset();
+    if (recovering_since) {
+      // Some drivers report ACCESS_LOST again while the previous duplicate is being retired.
+      std::this_thread::sleep_for(10ms);
+    }
+    auto status = open();
+    if (FAILED(status)) {
+      BOOST_LOG(info) << "Capture recovery: DuplicateOutput failed 0x" << util::hex(status).to_string_view();
       return false;
     }
     dup->GetDesc(&after);
-    if (!recovery::same_mode(original_mode, after) || !owner->factory->IsCurrent()) {
+    if (!recovery::same_mode(original_mode, after) || !raster_bounds(bounds)) {
       return false;
     }
     // A second access loss can be transient too. Keep the original deadline,
@@ -165,6 +174,10 @@ namespace platf::dxgi {
       reopen_count = 0;
     }
     ++reopen_count;
+    opened_at = std::chrono::steady_clock::now();
+    BOOST_LOG(info) << "Capture recovery: same output reopened in "
+                    << std::chrono::duration_cast<std::chrono::milliseconds>(opened_at - start).count()
+                    << " ms, attempt " << reopen_count;
     prefer_raster = false;
     return true;
   }
@@ -195,14 +208,23 @@ namespace platf::dxgi {
       if (status == S_OK) {
         has_frame = true;
       }
-      const auto elapsed = std::chrono::steady_clock::now() - *recovering_since;
+      const auto elapsed = std::chrono::steady_clock::now() - opened_at;
       const auto next = recovery::classify(status == S_OK && frame_info.LastPresentTime.QuadPart != 0, elapsed);
       if (next == recovery::frame::ready) {
+        RECT bounds {};
+        if (!raster_bounds(bounds) || FAILED(owner->device->GetDeviceRemovedReason())) {
+          BOOST_LOG(info) << "Capture reinit: desktop, device or output changed while waiting for the first presentation";
+          return capture_e::reinit;
+        }
         BOOST_LOG(info) << "Desktop duplication resumed on existing encoder after "
-                        << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms";
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *recovering_since).count() << " ms";
         recovering_since.reset();
       } else {
-        if (next == recovery::frame::wait) return capture_e::timeout;
+        if (next == recovery::frame::wait) {
+          return capture_e::timeout;
+        }
+        BOOST_LOG(info) << "Capture reinit: no desktop presentation for "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms after reopen";
         prefer_raster = true;
         return capture_e::reinit;
       }
@@ -472,6 +494,12 @@ namespace platf::dxgi {
       return true;
     },
                                        [&](device_t &device) {
+                                         // A WGC-only stream needs the adapter device, never a temporary
+                                         // duplicate of an already active output. The actual WGC capture
+                                         // item and first frame are checked by the selected backend.
+                                         if (config::video.capture == "wgc") {
+                                           return true;
+                                         }
                                          output1_t output1;
                                          auto status = output->QueryInterface(IID_IDXGIOutput1, (void **) &output1);
                                          if (FAILED(status)) {
@@ -771,7 +799,10 @@ namespace platf::dxgi {
 
         auto d3dkmt_set_process_priority = (PD3DKMTSetProcessSchedulingPriorityClass) GetProcAddress(gdi32, "D3DKMTSetProcessSchedulingPriorityClass");
         if (d3dkmt_set_process_priority) {
-          auto priority = D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME;
+          // On Arc B580 keep DWM and the indirect display driver's swap chain competitive.
+          auto priority = recovery::share_gpu(adapter_desc.VendorId, adapter_desc.DeviceId) ?
+                            D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH :
+                            D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME;
           bool hags_enabled = check_hags(adapter_desc.AdapterLuid);
           if (adapter_desc.VendorId == 0x10DE) {
             // As of 2023.07, NVIDIA driver has unfixed bug(s) where "realtime" can cause unrecoverable encoding freeze or outright driver crash
@@ -814,7 +845,7 @@ namespace platf::dxgi {
         return -1;
       }
 
-      status = dxgi->SetGPUThreadPriority(7);
+      status = dxgi->SetGPUThreadPriority(recovery::share_gpu(adapter_desc.VendorId, adapter_desc.DeviceId) ? 5 : 7);
       if (FAILED(status)) {
         BOOST_LOG(warning) << "Failed to increase capture GPU thread priority. Please run application as administrator for optimal performance.";
       }

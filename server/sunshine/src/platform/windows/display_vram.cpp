@@ -19,6 +19,7 @@ extern "C" {
 #include <boost/algorithm/string/predicate.hpp>
 
 // local includes
+#include "capture_context.h"
 #include "display.h"
 #include "misc.h"
 #include "src/config.h"
@@ -28,6 +29,7 @@ extern "C" {
 #include "src/rhremote_intel_mf_probe.h"
 #include "src/video.h"
 #include "utf_utils.h"
+#include "window_capture_worker.h"
 
 #if !defined(SUNSHINE_SHADERS_DIR)  // for testing this needs to be defined in cmake as we don't do an install
   /**
@@ -885,7 +887,10 @@ namespace platf::dxgi {
         return -1;
       }
 
-      status = dxgi->SetGPUThreadPriority(7);
+      DXGI_ADAPTER_DESC adapter_desc {};
+      const bool shared_priority = SUCCEEDED(adapter_p->GetDesc(&adapter_desc)) &&
+                                   recovery::share_gpu(adapter_desc.VendorId, adapter_desc.DeviceId);
+      status = dxgi->SetGPUThreadPriority(shared_priority ? 5 : 7);
       if (FAILED(status)) {
         BOOST_LOG(warning) << "Failed to increase encoding GPU thread priority. Please run application as administrator for optimal performance.";
       }
@@ -1350,7 +1355,51 @@ namespace platf::dxgi {
     return true;
   }
 
+  void display_ddup_vram_t::try_monitor_recovery() {
+    const auto monitor = dup.reopened_monitor();
+    if (!monitor) {
+      return;
+    }
+    tried_monitor = true;
+    DXGI_ADAPTER_DESC desc {};
+    if (!recovery::compatible_monitor(config::video.capture.empty(), !!window_target, capture_format, display_rotation) || !capture_context::is_system_process() || FAILED(adapter->GetDesc(&desc)) || !recovery::share_gpu(desc.VendorId, desc.DeviceId)) {
+      return;
+    }
+    auto replacement = platf::window_capture::broker_t::start_monitor(device.get(), *monitor, capture_format, client_frame_rate);
+    if (!replacement || !dup.reopened_monitor() || replacement->size() != std::make_pair(width_before_rotation, height_before_rotation)) {
+      return;
+    }
+    window_broker = std::move(replacement);
+    dup.reset();
+    last_frame_variant = std::monostate {};
+    monitor_started = std::chrono::steady_clock::now();
+    BOOST_LOG(info) << "Capture recovery: trying interactive WGC on the original encoder";
+  }
+
   capture_e display_ddup_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
+    if (!tried_monitor) {
+      try_monitor_recovery();
+    }
+    if (window_broker) {
+      texture2d_t source;
+      uint64_t timestamp {};
+      if (window_broker->cursor(cursor_visible)) {
+        return capture_e::reinit;
+      }
+      const auto result = window_broker->next(timeout, &source, timestamp);
+      if (result != capture_e::ok) {
+        if (result == capture_e::timeout && (!monitor_started || std::chrono::steady_clock::now() - *monitor_started < 1250ms)) {
+          return result;
+        }
+        return capture_e::reinit;
+      }
+      const auto copied = copy_wgc_frame(pull_free_image_cb, img_out, source, timestamp);
+      if (monitor_started && copied == capture_e::ok) {
+        monitor_started.reset();
+        BOOST_LOG(info) << "Capture recovery: WGC presented on original encoder";
+      }
+      return copied;
+    }
     HRESULT status;
     DXGI_OUTDUPL_FRAME_INFO frame_info;
 
@@ -1733,6 +1782,9 @@ namespace platf::dxgi {
   }
 
   capture_e display_ddup_vram_t::release_snapshot() {
+    if (window_broker) {
+      return window_broker->release();
+    }
     return dup.release_frame();
   }
 
@@ -1827,6 +1879,10 @@ namespace platf::dxgi {
       return capture_status;
     }
 
+    return copy_wgc_frame(pull_free_image_cb, img_out, src, frame_qpc);
+  }
+
+  capture_e display_vram_t::copy_wgc_frame(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, texture2d_t &src, uint64_t frame_qpc) {
     auto frame_timestamp = std::chrono::steady_clock::now() - qpc_time_difference(qpc_counter(), frame_qpc);
     D3D11_TEXTURE2D_DESC desc;
     src->GetDesc(&desc);

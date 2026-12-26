@@ -85,13 +85,29 @@ namespace {
       check(!same_mode(mode, other));
     }
     check(classify(false, 399ms) == frame::wait);
-    check(classify(false, 400ms) == frame::rebuild);
+    check(classify(false, 400ms) == frame::wait);
+    check(classify(false, 849ms) == frame::wait);
+    check(classify(false, 850ms) == frame::rebuild);
     check(classify(true, 0ms) == frame::ready);
     check(classify(true, 400ms) == frame::ready);
     check(can_reopen(1, 0ms));
     check(can_reopen(2, 399ms));
-    check(!can_reopen(1, 400ms));
-    check(!can_reopen(3, 1ms));
+    check(can_reopen(3, 1249ms));
+    check(!can_reopen(1, 1250ms));
+    check(!can_reopen(4, 1ms));
+    // A slow driver may finish the last reopen after the batch deadline.
+    check(classify(false, 1500ms - 1400ms) == frame::wait);
+    check(classify(true, 850ms) == frame::ready);
+    check(share_gpu(0x8086, 0xe20b));
+    check(!share_gpu(0x8086, 0x1234));
+    check(!share_gpu(0x10de, 0xe20b));
+    constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
+    constexpr auto normal = DXGI_MODE_ROTATION_IDENTITY;
+    check(compatible_monitor(true, false, bgra, normal));
+    check(!compatible_monitor(false, false, bgra, normal));
+    check(!compatible_monitor(true, true, bgra, normal));
+    check(!compatible_monitor(true, false, DXGI_FORMAT_R16G16B16A16_FLOAT, normal));
+    check(!compatible_monitor(true, false, bgra, DXGI_MODE_ROTATION_ROTATE90));
   }
 
   /** @brief A stalled or idle output must not repeatedly reopen DXGI on the capture thread. */

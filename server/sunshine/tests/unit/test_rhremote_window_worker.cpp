@@ -5,7 +5,7 @@
 #include "src/rhremote_window_worker.h"
 
 #include <gtest/gtest.h>
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RHREMOTE_WORKER_PROTOCOL_ONLY)
   #include "src/logging.h"
   #include "src/platform/windows/window_capture_worker.h"
 
@@ -46,7 +46,7 @@ TEST(WindowWorkerProtocol, RejectsInvalidNativeIdentityAndPropertyNamespaces) {
         bad.marker = 0;
         break;
       case 3:
-        bad.protocol = 2;
+        bad.protocol = 1;
         break;
       case 4:
         bad.property[0] = u'X';
@@ -59,6 +59,74 @@ TEST(WindowWorkerProtocol, RejectsInvalidNativeIdentityAndPropertyNamespaces) {
         break;
     }
     EXPECT_FALSE(rhremote::window_worker::valid(bad));
+  }
+}
+
+TEST(WindowWorkerProtocol, RetryOnlyForPendingMonitorTextures) {
+  using rhremote::window_worker::wait_ms;
+  EXPECT_EQ(wait_ms(true, true), 5u);
+  EXPECT_EQ(wait_ms(true, false), 200u);
+  EXPECT_EQ(wait_ms(false, true), 200u);
+  EXPECT_EQ(wait_ms(false, false), 200u);
+}
+
+TEST(WindowWorkerProtocol, RejectsAmbiguousDesktopAndWindowSelectors) {
+  using namespace rhremote::window_worker;
+  rhremote::window_worker::request desktop {};
+  desktop.monitor = 4;
+  desktop.adapter = 5;
+  desktop.width = 3840;
+  desktop.height = 2160;
+  constexpr char16_t name[] = u"\\\\.\\DISPLAY31";
+  std::copy(std::begin(name), std::end(name), desktop.display.begin());
+  EXPECT_TRUE(valid(desktop));
+  auto mixed = ::request();
+  mixed.monitor = desktop.monitor;
+  EXPECT_FALSE(valid(mixed));
+  mixed.monitor = 0;
+  mixed.display = desktop.display;
+  EXPECT_FALSE(valid(mixed));
+  for (int i = 0; i < 12; ++i) {
+    auto bad = desktop;
+    switch (i) {
+      case 0:
+        bad.monitor = 0;
+        break;
+      case 1:
+        bad.window = 1;
+        break;
+      case 2:
+        bad.process = 1;
+        break;
+      case 3:
+        bad.marker = 2;
+        break;
+      case 4:
+        bad.display.back() = u'1';
+        break;
+      case 5:
+        bad.display[11] = u'?';
+        break;
+      case 6:
+        bad.display[0] = u'x';
+        break;
+      case 7:
+        bad.property[0] = u'x';
+        break;
+      case 8:
+        bad.width = 0;
+        break;
+      case 9:
+        bad.adapter = 0;
+        break;
+      case 10:
+        bad.fps = 501;
+        break;
+      default:
+        bad.protocol = 1;
+        break;
+    }
+    EXPECT_FALSE(valid(bad));
   }
 }
 
@@ -106,11 +174,11 @@ TEST(WindowWorkerProtocol, ValidatesEveryReplyBeforeImportingHandlesOrFrames) {
   value.status = 0;
   EXPECT_FALSE(valid(value));
   value.status = -1;
-  value.protocol = 2;
+  value.protocol = 1;
   EXPECT_FALSE(valid(value));
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RHREMOTE_WORKER_PROTOCOL_ONLY)
 namespace rhremote::window_testing {
   /** @brief Bound a capture check to a synthetic fixture, not another desktop application. @param argc Arguments. @param argv Arguments. @return Result only for this private test mode. */
   std::optional<int> arguments(int argc, char **argv) {
