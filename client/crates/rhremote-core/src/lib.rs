@@ -46,7 +46,7 @@ pub fn settings_catalog() -> Value {
     let mut catalog:Value=serde_json::from_str(include_str!("settings.json")).unwrap();
     let fields=catalog.as_array_mut().unwrap();if !fields.iter().any(|field|field["key"]=="bitrateAuto"){let at=fields.iter().position(|field|field["key"]=="bitrateMbps").unwrap_or(fields.len());fields.insert(at,serde_json::from_str(include_str!("../../../shared/auto-bitrate-setting.json")).unwrap());}
     desktop_catalog::extend(&mut catalog);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let fields = catalog.as_array_mut().unwrap();
         // Keep the size controls together and visible on a narrow settings page.
@@ -58,7 +58,7 @@ pub fn settings_catalog() -> Value {
         }
         let at = fields.iter().position(|f| f["key"] == "width").unwrap_or(fields.len());
         fields.insert(at, json!({
-            "key":"resolutionMode","label":"桌面分辨率","type":"select","tab":"video","platforms":["windows"],
+            "key":"resolutionMode","label":"桌面分辨率","type":"select","tab":"video","platforms":["windows","macos"],
             "options":[["screen","跟随本机屏幕"],["manual","手动指定"]],
             "help":"默认按本机屏幕的实际像素连接。选预设或改宽高会切换到手动模式。"
         }));
@@ -970,7 +970,7 @@ impl Controller {
                 let key=args["key"].as_str().ok_or("key required")?;let value=args["value"].as_str().filter(|v|v.len()<=4096).ok_or("输入内容过长")?;
                 if key=="bitrateMbps"&&s.draft.as_ref().is_some_and(|p|p.bitrate_auto){return Err("请先关闭自动码率再修改手动值".into());}
                 if key=="displayName"{s.draft_display_name=value.into();}else if settings_catalog().as_array().unwrap().iter().any(|f|f["key"]==key&&f["type"]=="number"){s.settings_inputs.insert(key.into(),value.into());}else{return Err("unknown editable field".into());}
-                if cfg!(windows) && matches!(key, "width" | "height") {
+                if cfg!(any(windows, target_os = "macos")) && matches!(key, "width" | "height") {
                     s.draft.as_mut().unwrap().resolution_mode = ResolutionMode::Manual;
                 }
                 s.settings_error.clear();s.settings_error_field.clear();
@@ -981,7 +981,7 @@ impl Controller {
                 if key=="bitrateMbps"&&s.draft.as_ref().is_some_and(|p|p.bitrate_auto){return Err("请先关闭自动码率再修改手动值".into());}
                 let base=serde_json::to_value(s.draft.as_ref().unwrap()).unwrap()[key].as_i64().unwrap();let number=s.settings_inputs.get(key).and_then(|v|v.trim().parse::<i64>().ok()).unwrap_or(base);
                 let sign=match args["direction"].as_str(){Some("up")=>1,Some("down")=>-1,_=>return Err("direction required".into())};
-                if cfg!(windows) && matches!(key, "width" | "height") {
+                if cfg!(any(windows, target_os = "macos")) && matches!(key, "width" | "height") {
                     s.draft.as_mut().unwrap().resolution_mode = ResolutionMode::Manual;
                 }
                 let value=(number+sign*meta["step"].as_i64().unwrap_or(1)).clamp(meta["min"].as_i64().unwrap(),meta["max"].as_i64().unwrap());s.settings_inputs.insert(key.into(),value.to_string());s.settings_error.clear();
@@ -1040,7 +1040,7 @@ impl Controller {
                 } else {
                     return Err("unknown profile option".into());
                 }
-                if cfg!(windows) && matches!(key, "resolution" | "width" | "height") {
+                if cfg!(any(windows, target_os = "macos")) && matches!(key, "resolution" | "width" | "height") {
                     value["resolutionMode"] = json!(ResolutionMode::Manual);
                 }
                 let next: Profile = serde_json::from_value(value).map_err(|e| e.to_string())?;

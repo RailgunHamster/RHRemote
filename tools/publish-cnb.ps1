@@ -6,6 +6,8 @@ param(
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
  [Parameter(Mandatory)][string]$BundlePath,
  [string]$TokenFile="$env:LOCALAPPDATA\RHFiles-Publishing\cnb-token.xml",
+ [string]$PreviousDirectory='',
+ [switch]$SkipRetention,
  [switch]$ValidateOnly
 )
 $ErrorActionPreference='Stop'
@@ -15,6 +17,9 @@ $repository='railgunhamster/RHRemote'
 $candidate=[IO.Path]::GetFullPath($CandidateDirectory)
 $plan=[IO.File]::ReadAllText((Join-Path $candidate 'publish-plan.json'))|ConvertFrom-Json
 if($plan.preview -or $plan.version -notmatch '^\d+\.\d+\.\d+$' -or $plan.tag -cne "v$($plan.version)" -or $plan.commit -cne $Commit){throw 'Expected an audited stable release plan'}
+. (Join-Path $PSScriptRoot 'retained-release.ps1')
+$platformVersion=Get-RHRemoteRetainedRelease $plan $PreviousDirectory
+$platformTag="v$platformVersion"
 $names=@{}
 foreach($asset in $plan.artifacts){
  if($asset.fileName -notmatch '^[A-Za-z0-9._-]+$' -or $asset.fileName -in @('.','..') -or $names.ContainsKey($asset.fileName) -or $asset.sha256 -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid or duplicate asset'}
@@ -30,15 +35,15 @@ if([version]$plan.version-ge[version]'0.2.23'){
  . (Join-Path $PSScriptRoot 'server-update-signing.ps1')
  $serverFeed=Test-RHRServerUpdateManifest -Manifest (Join-Path $candidate 'releases.server.win.json') -Signature (Join-Path $candidate 'releases.server.win.json.sig')
  $serverAsset=@($plan.artifacts|Where-Object fileName -ceq $serverFeed.fileName)
- if($serverFeed.releaseTag-cne$plan.tag-or$serverAsset.Count-ne1-or$serverAsset[0].size-ne$serverFeed.size-or$serverAsset[0].sha256-ine$serverFeed.sha256){throw 'Server feed differs from immutable publication plan'}
+ if($serverFeed.releaseTag-cne$platformTag-or$serverAsset.Count-ne1-or$serverAsset[0].size-ne$serverFeed.size-or$serverAsset[0].sha256-ine$serverFeed.sha256){throw 'Server feed differs from immutable publication plan'}
 }
 $windows=[IO.File]::ReadAllText((Join-Path $candidate 'releases.win.json'))|ConvertFrom-Json
 $android=[IO.File]::ReadAllText((Join-Path $candidate 'releases.android.json'))|ConvertFrom-Json
-if(-not @($windows.Assets).Count -or $android.schemaVersion -ne 1 -or $android.android.packageName -cne 'com.rhremote.client' -or $android.android.version -cne $plan.version -or $android.android.tag -cne $plan.tag){throw 'Platform feeds differ from the audited release'}
+if(-not @($windows.Assets).Count -or $android.schemaVersion -ne 1 -or $android.android.packageName -cne 'com.rhremote.client' -or $android.android.version -cne $platformVersion -or $android.android.tag -cne $platformTag){throw 'Platform feeds differ from the audited release'}
 foreach($entry in @($windows.Assets)+@($android.android)){
  $name=if($entry.FileName){$entry.FileName}else{$entry.fileName}
  $asset=@($plan.artifacts|Where-Object fileName -ceq $name)
- if($asset.Count -ne 1 -or $entry.version -cne $plan.version -or $entry.size -ne $asset[0].size -or $entry.sha256 -ine $asset[0].sha256){throw 'Feed asset differs from immutable publication plan'}
+ if($asset.Count -ne 1 -or $entry.version -cne $platformVersion -or $entry.size -ne $asset[0].size -or $entry.sha256 -ine $asset[0].sha256){throw 'Feed asset differs from immutable publication plan'}
 }
 if(-not(Test-Path -LiteralPath $BundlePath -PathType Leaf)){throw 'Audited Git bundle is required'}
 if($ValidateOnly){Write-Output 'PASS: audited CNB publication inputs';return}
@@ -99,5 +104,6 @@ try {
  $result|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $candidate 'cnb-publication.json') -Encoding utf8
  $result|ConvertTo-Json -Compress
 }catch{Write-Output ('Failure type: '+$_.Exception.GetType().Name);Write-Output $_.ScriptStackTrace;throw "CNB publication stopped at $stage; credential-bearing diagnostics suppressed. Existing artifacts were not overwritten."}finally{if($client){$client.Dispose()};if($secret){$secret.Dispose()};$token=$null;if($lock){$lock.Dispose()}}
+if($SkipRetention){return}
 try{& (Join-Path $PSScriptRoot 'clean-release-history.ps1') -Provider cnb -TokenFile $TokenFile -ReportDirectory (Join-Path $candidate ('retention-'+[guid]::NewGuid().ToString('N'))) -Apply}
 catch{Write-Warning 'Publication succeeded; release retention needs attention. Existing cleanup reports identify any completed deletions.'}

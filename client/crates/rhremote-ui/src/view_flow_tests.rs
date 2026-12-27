@@ -102,7 +102,7 @@ fn click_profile_category(f:&mut Flow,key:&str){
     let label=element.accessible_label().unwrap().to_string();assert_eq!(f.activate(element,&label,"settings.tab",key)["ok"],true);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn desktop_resolution_follows_by_default_and_remembers_manual_edits() {
     backend();

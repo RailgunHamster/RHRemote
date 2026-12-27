@@ -309,7 +309,7 @@ impl Statistics {
         Ok(())
     }
     pub fn state(&self) -> Value {
-        json!({"enabled":self.enabled,"recording":self.recording,"directory":self.root,"latest":self.latest,"startup":self.startup,"startupError":self.startup_error,"format":"rhremote.statistics/v1","frameData":"metadata_only","presentSemantics":"Windows render_return is CPU submission completion, not physical scanout"})
+        json!({"enabled":self.enabled,"recording":self.recording,"directory":self.root,"latest":self.latest,"startup":self.startup,"startupError":self.startup_error,"format":"rhremote.statistics/v1","frameData":"metadata_only","presentSemantics":"render_return records the return of the render call. Physical scanout is unmeasured."})
     }
     pub fn configure(&mut self, enabled: bool) -> Result<Value, String> {
         let path = self.root.parent().unwrap().join("statistics-settings.json");
@@ -377,7 +377,7 @@ impl Statistics {
             .join("\n");
         text.push('\n');
         fs::write(dir.join("ui.jsonl"), text).map_err(|e| e.to_string())?;
-        fs::write(dir.join("manifest.json"),serde_json::to_vec_pretty(&json!({"schema":"rhremote.statistics/v1","platform":"windows","createdUtcMs":rhremote_core::now_ms(),"profile":profile,"clock":"monotonic_anchored_utc_us","files":["ui.jsonl","native.jsonl"],"containsPixels":false,"containsAudio":false,"networkTimestampsPrecisionUs":1000,"hostStages":"Sunshine log; requires host clock offset measurement"})).unwrap()).map_err(|e|e.to_string())?;
+        fs::write(dir.join("manifest.json"),serde_json::to_vec_pretty(&json!({"schema":"rhremote.statistics/v1","platform":crate::platform_paths::PLATFORM,"createdUtcMs":rhremote_core::now_ms(),"profile":profile,"clock":"monotonic_anchored_utc_us","files":["ui.jsonl","native.jsonl"],"containsPixels":false,"containsAudio":false,"networkTimestampsPrecisionUs":1000,"hostStages":"Sunshine log; requires host clock offset measurement"})).unwrap()).map_err(|e|e.to_string())?;
         self.latest = Some(dir.clone());
         self.recording = true;
         Ok(Some(dir.join("native.jsonl")))

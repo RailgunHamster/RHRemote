@@ -33,6 +33,9 @@ mod pair_preparation;
 #[cfg(windows)]
 #[path = "client_display.rs"]
 mod client_display;
+#[cfg(target_os = "macos")]
+#[path = "mac_display.rs"]
+mod mac_display;
 use pair_preparation::PendingPair;
 #[cfg(all(test, windows))]
 #[path = "platform_frame_tests.rs"]
@@ -2036,7 +2039,9 @@ impl LaunchContext {
             serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
         #[cfg(windows)]
         let (profile, display_origin) = client_display::resolve(profile, args["window"].is_object())?;
-        #[cfg(windows)]
+        #[cfg(target_os = "macos")]
+        let profile = mac_display::resolve(profile, args["window"].is_object())?;
+        #[cfg(any(windows, target_os = "macos"))]
         let p = &serde_json::to_value(&profile).map_err(|e| e.to_string())?;
         let trace = self
             .statistics
