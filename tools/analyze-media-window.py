@@ -86,9 +86,16 @@ def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
         raise ValueError("Desktop motion phases must span the measurement interval")
     # Reject an encoder restart even if the new process resets its source IDs.
     sends = [r for r in host_rows if r["event"] == "send_end"]
-    generations = {r["generation"] for r in sends}
+    # A replacement encoder can start converting a frame and be torn down
+    # before its first packet. Count the whole trace, not only delivered packets.
+    # capture_ready belongs to the producer and uses a reservation of zero.
+    pipeline = {"convert_begin", "convert_end", "encode_begin", "encode_end",
+                "encode_output", "input_abandoned", "send_begin", "send_end"}
+    generations = {r.get("generation") for r in host_rows if r["event"] in pipeline}
+    transmitted = {r["generation"] for r in sends}
     sent = {r["frame"]: r for r in sends}
-    valid = (overall["valid_metadata"] and len(generations) == 1 and len(sent) == len(sends)
+    valid = (overall["valid_metadata"] and bool(transmitted)
+             and all(type(g) is int and g > 0 for g in generations) and len(sent) == len(sends)
              and not result["host_frame_numbers_absent_from_client_window"])
     seen = set()
     changes = []
@@ -117,8 +124,9 @@ def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
     # Also check the transition, since splitting a freeze could hide it.
     edges = [lo, *changes, hi]
     gap = max(b - a for a, b in zip(edges, edges[1:])) / 1000
-    return {"passed": valid and gap <= max_gap_ms and all(p["passed"] for p in phases.values()),
+    return {"passed": valid and len(generations) == 1 and gap <= max_gap_ms and all(p["passed"] for p in phases.values()),
             "valid_metadata": valid, "encoder_generations": len(generations), "phases": phases,
+            "transmitting_generations": len(transmitted),
             "longest_gap_ms": gap, "min_fps": min_fps, "max_gap_ms": max_gap_ms}
 
 

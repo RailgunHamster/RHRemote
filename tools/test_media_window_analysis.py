@@ -82,6 +82,28 @@ class MediaWindowAnalysisTest(unittest.TestCase):
                 rows.append(rows[6])
             self.assertFalse(analysis.desktop_motion(case, result, events, rows, 30, 200)["passed"], change)
 
+    def test_desktop_finds_rebuilt_encoder_even_when_it_never_sends(self):
+        case, result, events, rows = self.desktop_data()
+        rows.insert(0, dict(event="capture_ready", generation=0, frame=-1))
+        rows.append(dict(event="input_abandoned", generation=3, frame=101))
+        self.assertTrue(analysis.desktop_motion(case, result, events, rows, 30, 200)["passed"])
+        for stage in ("convert_begin", "convert_end", "encode_begin", "input_abandoned"):
+            with self.subTest(stage=stage):
+                extra = dict(event=stage, generation=4, frame=102)
+                stats = analysis.desktop_motion(case, result, events, [*rows, extra], 30, 200)
+                self.assertFalse(stats["passed"])
+                self.assertTrue(stats["valid_metadata"])
+                self.assertEqual(stats["encoder_generations"], 2)
+                self.assertEqual(stats["transmitting_generations"], 1)
+
+    def test_desktop_rejects_an_unidentified_encoder(self):
+        case, result, events, rows = self.desktop_data()
+        for value in (0, -1, None, True, "3"):
+            extra = dict(event="convert_begin", generation=value, frame=101)
+            stats = analysis.desktop_motion(case, result, events, [*rows, extra], 30, 200)
+            self.assertFalse(stats["valid_metadata"])
+            self.assertFalse(stats["passed"])
+
     def test_desktop_never_counts_priming_or_previous_phases_twice(self):
         case, result, events, rows = self.desktop_data()
         rows[0]["source"] = 0
