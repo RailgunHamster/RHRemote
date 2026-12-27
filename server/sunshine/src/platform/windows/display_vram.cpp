@@ -1896,18 +1896,19 @@ namespace platf::dxgi {
    */
   capture_e display_wgc_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
     texture2d_t src;
-    uint64_t frame_qpc;
+    uint64_t time_100ns;
     dup.set_cursor_visible(cursor_visible);
-    auto capture_status = dup.next_frame(timeout, &src, frame_qpc);
+    auto capture_status = dup.next_frame(timeout, &src, time_100ns);
     if (capture_status != capture_e::ok) {
       return capture_status;
     }
 
-    return copy_wgc_frame(pull_free_image_cb, img_out, src, frame_qpc);
+    return copy_wgc_frame(pull_free_image_cb, img_out, src, time_100ns);
   }
 
-  capture_e display_vram_t::copy_wgc_frame(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, texture2d_t &src, uint64_t frame_qpc) {
-    auto frame_timestamp = std::chrono::steady_clock::now() - qpc_time_difference(qpc_counter(), frame_qpc);
+  capture_e display_vram_t::copy_wgc_frame(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, texture2d_t &src, uint64_t time_100ns) {
+    const auto age = wgc_frame_age(time_100ns);
+    auto frame_timestamp = std::chrono::steady_clock::now() - age;
     D3D11_TEXTURE2D_DESC desc;
     src->GetDesc(&desc);
 

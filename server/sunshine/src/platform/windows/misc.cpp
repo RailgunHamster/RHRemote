@@ -43,6 +43,7 @@
 #include <Shlwapi.h>
 
 // local includes
+#include "capture_clock.h"
 #include "misc.h"
 #include "nvprefs/nvprefs_interface.h"
 #include "src/entry_handler.h"
@@ -1767,21 +1768,20 @@ namespace platf {
     return 0;
   }
 
-  /**
-   * @brief Convert the difference between two QPC readings to nanoseconds.
-   */
+  static int64_t qpc_frequency() {
+    static const int64_t frequency = []() {
+      LARGE_INTEGER value {};
+      return QueryPerformanceFrequency(&value) ? value.QuadPart : 0;
+    }();
+    return frequency;
+  }
+
   std::chrono::nanoseconds qpc_time_difference(int64_t performance_counter1, int64_t performance_counter2) {
-    auto get_frequency = []() {
-      LARGE_INTEGER frequency;
-      frequency.QuadPart = 0;
-      QueryPerformanceFrequency(&frequency);
-      return frequency.QuadPart;
-    };
-    static const double frequency = get_frequency();
-    if (frequency) {
-      return std::chrono::nanoseconds((int64_t) ((performance_counter1 - performance_counter2) * frequency / std::nano::den));
-    }
-    return {};
+    return capture_clock::dxgi_age(performance_counter1, performance_counter2, qpc_frequency());
+  }
+
+  std::chrono::nanoseconds wgc_frame_age(uint64_t time_100ns) {
+    return capture_clock::wgc_age(qpc_counter(), time_100ns, qpc_frequency());
   }
 
   std::string get_host_name() {

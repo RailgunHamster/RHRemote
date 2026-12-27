@@ -3,8 +3,10 @@
  * @brief Exercise Windows monitor identity, source compatibility and forward progress after access loss.
  */
 #ifdef _WIN32
+  #include "src/platform/windows/capture_clock.h"
   #include "src/platform/windows/duplication_recovery.h"
   #include "src/platform/windows/gdi_snapshot.h"
+  #include "src/rhremote_video_clock.h"
 
   #include <cstdlib>
   #ifndef RHREMOTE_DUPLICATION_STANDALONE
@@ -19,6 +21,37 @@ namespace {
     if (!ok) {
       std::abort();
     }
+  }
+
+  void verify_capture_clock() {
+    using namespace platf::capture_clock;
+    constexpr auto uptime = 315'360'000'000'000LL;  // 365 days at 10 MHz
+    check(dxgi_age(uptime, uptime - 1'000'000, 10'000'000) == 100ms);
+    check(dxgi_age(uptime, uptime - 240'000, 24'000'000) == 10ms);
+    check(dxgi_age(uptime, uptime - 3'579'545, 3'579'545) == 1s);
+    check(wgc_age(uptime, uptime - 789'000, 10'000'000) == 78'900us);
+    check(wgc_age(48'000'000, 19'900'000, 24'000'000) == 10ms);
+    check(wgc_age(7'159'090, 19'999'999, 3'579'545) == 100ns);
+    check(wgc_age(10, 0, 1) == 0ns && dxgi_age(10, 0, 1) == 0ns);
+    check(wgc_age(10, 1, 0) == 0ns && dxgi_age(10, 1, 0) == 0ns);
+    check(wgc_age(10, 11, 10'000'000) == 0ns && dxgi_age(10, 11, 10'000'000) == 0ns);
+    check(wgc_age(uptime, UINT64_MAX, 10'000'000) == 0ns && dxgi_age(INT64_MAX, 1, 1) == 0ns);
+  }
+
+  void verify_wire_clock() {
+    rhremote::video_clock clock;
+    check(clock.next(-2ms) == 0);
+    check(clock.next(500ms) == 45000);
+    check(clock.next(252ms) == 45001);  // older capture following a repeat
+    check(clock.next(500ms) == 45002);
+    check(clock.next(600ms) == 54000);
+    rhremote::video_clock independent;
+    check(independent.next(10ms) == 900);
+    using tick = std::chrono::duration<std::int64_t, std::ratio<1, 90000>>;
+    const auto wrap = std::chrono::round<std::chrono::steady_clock::duration>(tick(1LL << 32));
+    check(clock.next(wrap) == 0);
+    check(clock.next(wrap - 1s) == 1);
+    check(clock.next(wrap + 1s) == 90000);
   }
 
   /** @brief A mode change, different output, or failure to present must reach full capture initialization. */
@@ -246,11 +279,21 @@ namespace {
 }  // namespace
   #ifdef RHREMOTE_DUPLICATION_STANDALONE
 int main() {
+  verify_capture_clock();
+  verify_wire_clock();
   verify_reopen();
   verify_raster_retry();
   verify_raster();
 }
   #else
+TEST(RhRemoteDuplicationRecovery, NormalizePresentationTime) {
+  verify_capture_clock();
+}
+
+TEST(RhRemoteDuplicationRecovery, KeepWireTimeIncreasingAfterDuplicate) {
+  verify_wire_clock();
+}
+
 TEST(RhRemoteDuplicationRecovery, RetryDuringActivityWithBoundedBackoff) {
   verify_raster_retry();
 }

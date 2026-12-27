@@ -4,6 +4,7 @@
  */
 #include "rhremote_frame_trace.h"
 #include "rhremote_trace.h"
+#include "rhremote_video_clock.h"
 #include "rhremote_window_capture.h"
 
 // standard includes
@@ -510,6 +511,7 @@ namespace stream {
       std::string ping_payload;  ///< Payload expected from video-channel ping packets.
 
       int lowseq;  ///< Next base sequence number for video RTP packets.
+      rhremote::video_clock clock;  ///< Extended 90 kHz clock for this session.
       udp::endpoint peer;  ///< Client UDP endpoint for the video channel.
 
       std::optional<crypto::cipher::gcm_t> cipher;  ///< Optional AES-GCM cipher for encrypted video packets.
@@ -1690,6 +1692,14 @@ namespace stream {
         size_t ratecontrol_frame_packets_sent = 0;
         size_t ratecontrol_group_packets_sent = 0;
 
+        // Assign once per encoded frame, including all of its FEC blocks.
+        const bool frame_is_dupe = !packet->frame_timestamp;
+        const auto timestamp = session->video.clock.next(packet->frame_timestamp.value_or(ratecontrol_next_frame_start) - video_epoch);
+        if (rh_trace) {
+          rh_send.rtp_timestamp = timestamp;
+          rh_send.rtp_known = true;
+        }
+
         auto blockIndex = 0;
         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
           auto packets = (current_payload.size() + (blocksize - 1)) / blocksize;
@@ -1737,20 +1747,6 @@ namespace stream {
           };
 
           size_t next_shard_to_send = 0;
-
-          // RTP video timestamps use a 90 KHz clock and the frame_timestamp from when the frame was captured
-          // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
-          bool frame_is_dupe = false;
-          if (!packet->frame_timestamp) {
-            packet->frame_timestamp = ratecontrol_next_frame_start;
-            frame_is_dupe = true;
-          }
-          using rtp_tick = std::chrono::duration<uint32_t, std::ratio<1, 90000>>;
-          uint32_t timestamp = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
-          if (rh_trace) {
-            rh_send.rtp_timestamp = timestamp;
-            rh_send.rtp_known = true;
-          }
 
           // set FEC info now that we know for sure what our percentage will be for this frame
           for (auto x = 0; x < shards.size(); ++x) {

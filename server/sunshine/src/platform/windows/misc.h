@@ -45,6 +45,9 @@ namespace platf {
    */
   std::chrono::nanoseconds qpc_time_difference(int64_t performance_counter1, int64_t performance_counter2);
 
+  /** @brief Time since a WGC SystemRelativeTime timestamp in 100 ns units. */
+  std::chrono::nanoseconds wgc_frame_age(uint64_t time_100ns);
+
   /**
    * @brief Get file version information from a Windows executable or driver file.
    * @param file_path Path to the file to query.
