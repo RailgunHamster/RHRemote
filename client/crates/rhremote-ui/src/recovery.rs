@@ -29,7 +29,7 @@ pub struct Routes {
 }
 
 /// Separate launch preparation from waiting for media after the protocol is ready.
-/// Only an observed native launch gets extra time for display and encoder setup.
+/// Only observed display preparation or a native launch gets the setup budget.
 /// All deadlines are relative to child start, except the single media budget.
 #[derive(Default)]
 pub struct FirstFrameWait {

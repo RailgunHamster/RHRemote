@@ -2,12 +2,18 @@
 #include "rhhost.h"
 #include "rhstatistics.h"
 #include "rhdisplaylaunch.h"
+#include <QScopeGuard>
+#include <atomic>
 #include <future>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
 
 namespace RhPreparation {
+// Display setup can block in D3D device creation before a cancellable
+// GameStream launch even exists. Do not use launch ownership as a proxy.
+inline std::atomic_uint activeDesktopRequests{0};
+
 #ifdef Q_OS_WIN
 struct ClientWindow { DWORD pid; HWND window=nullptr; };
 inline BOOL CALLBACK findClientWindow(HWND window,LPARAM parameter) {
@@ -92,6 +98,8 @@ inline std::future<QJsonObject> start(const QString& host,const QSslCertificate&
 #endif
     const auto cached=QJsonDocument::fromJson(qgetenv("RHREMOTE_RESUME_SELECTION")).object();
     return std::async(std::launch::async,[host,certificate,width,height,mode,cached](){
+        ++activeDesktopRequests;
+        const auto done=qScopeGuard([] { --activeDesktopRequests; });
         RhStatistics::Scope trace("host_display_prepare_worker");
         const auto body=RhDisplayLaunch::preparation(mode,cached,width,height);
         auto reply=request(host,certificate,body);

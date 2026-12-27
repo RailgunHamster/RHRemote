@@ -173,6 +173,7 @@ class RhControl : public QObject {
         if(method=="GET"&&(path=="/v1/state"||path=="/v1/stats")){
             QMutexLocker lock(&r.mutex);auto result=path=="/v1/state"?r.home:QJsonObject();
             result["ownerMonitorEnabled"]=r.ownerMonitorEnabled.load();result["ownerExited"]=r.ownerExited.load();
+            result["displayPreparing"]=RhPreparation::activeDesktopRequests.load()!=0;
 #ifdef Q_OS_WIN32
             if (r.streamWindow.load() != 0) {
                 result["fullscreen"] = r.fullscreen.load();

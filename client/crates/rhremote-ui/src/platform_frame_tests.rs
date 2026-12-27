@@ -109,10 +109,11 @@ impl Fixture {
                                 .with_status_code(503),
                         )
                         .unwrap();
-                } else if mode == 4 || mode == 5 {
+                } else if (4..=7).contains(&mode) {
                     request.respond(tiny_http::Response::from_string(json!({
-                        "processId":wp.load(Ordering::SeqCst)+u32::from(mode==5),
-                        "phase":"starting","launchCleanupStatus":"pending",
+                        "processId":wp.load(Ordering::SeqCst)+u32::from(mode==5 || mode==7),
+                        "phase":"starting","launchCleanupStatus":if mode < 6 {"pending"} else {"none"},
+                        "displayPreparing":mode >= 6,
                         "streaming":false,"firstFrame":false
                     }).to_string())).unwrap();
                 } else {
@@ -311,6 +312,40 @@ fn owned_pending_launch_survives_a_slow_probe_and_missing_status_poll() {
     assert!(!f.native.recovery.lock().unwrap().as_ref().unwrap().timeout_requested);
     f.mode.store(0, Ordering::SeqCst);
     assert_eq!(f.read()["connection"]["phase"], "connected");
+}
+
+#[test]
+fn slow_owned_display_probe_gets_setup_time_before_launch_and_keeps_its_deadline() {
+    let f = Fixture::new();
+    f.mode.store(6, Ordering::SeqCst);
+    f.old_uptime();
+    assert_eq!(f.read()["connecting"], true);
+    assert_eq!(f.posts.load(Ordering::SeqCst), 0);
+    f.fallback(json!({"processId":f.pid.load(Ordering::SeqCst),"phase":"starting"}));
+    assert_eq!(f.read()["connecting"], true);
+    assert!(!f.native.recovery.lock().unwrap().as_ref().unwrap().timeout_requested);
+    f.mode.store(6, Ordering::SeqCst);
+    f.native.recovery.lock().unwrap().as_mut().unwrap().native_started =
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(46));
+    f.read();
+    assert!(f.native.recovery.lock().unwrap().as_ref().unwrap().timeout_requested);
+    assert_eq!(f.posts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn another_child_or_status_file_cannot_claim_display_progress() {
+    for stale_file in [false, true] {
+        let f = Fixture::new();
+        if stale_file {
+            f.fallback(json!({"processId":f.pid.load(Ordering::SeqCst),"phase":"starting","displayPreparing":true}));
+        } else {
+            f.mode.store(7, Ordering::SeqCst);
+        }
+        f.old_uptime();
+        f.read();
+        assert!(f.native.recovery.lock().unwrap().as_ref().unwrap().timeout_requested);
+        assert_eq!(f.posts.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[test]
