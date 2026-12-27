@@ -127,6 +127,12 @@ namespace {
     check(monitor_probe::limit(0ms) == 0ms);
     check(monitor_probe::limit(16ms) == 16ms);
     check(monitor_probe::limit(200ms) == 50ms);
+    check(monitor_probe::retry_quiet(DXGI_ERROR_WAIT_TIMEOUT, 1, 52ms, 50ms));
+    check(!monitor_probe::retry_quiet(S_OK, 1, 52ms, 50ms));  // Includes a held cursor frame.
+    check(!monitor_probe::retry_quiet(DXGI_ERROR_ACCESS_LOST, 1, 52ms, 50ms));
+    check(!monitor_probe::retry_quiet(DXGI_ERROR_WAIT_TIMEOUT, 1, 52ms, 49ms));
+    check(!monitor_probe::retry_quiet(DXGI_ERROR_WAIT_TIMEOUT, 2, 110ms, 51ms));
+    check(!monitor_probe::retry_quiet(DXGI_ERROR_WAIT_TIMEOUT, 1, 1250ms, 50ms));
     probe.reopened();
     check(!probe.due(true, false));  // Reopened but no acquisition attempted.
     probe.observed(false, 49ms);

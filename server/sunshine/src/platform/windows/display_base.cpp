@@ -213,7 +213,9 @@ namespace platf::dxgi {
       return capture_status;
     }
 
-    if (recovering_since && probe_monitor) {
+    const bool retry_quiet = recovering_since && reopen_count == 1 && startup_compatible &&
+                             owner->capture_format == DXGI_FORMAT_B8G8R8A8_UNORM && config::video.capture.empty();
+    if (retry_quiet || (recovering_since && probe_monitor)) {
       timeout = recovery::monitor_probe::limit(timeout);
     }
     auto status = dup->AcquireNextFrame(timeout.count(), &frame_info, res_p);
@@ -222,7 +224,14 @@ namespace platf::dxgi {
       if (status == S_OK) {
         has_frame = true;
       }
-      const auto elapsed = probe.active(opened_at, std::chrono::steady_clock::now());
+      const auto now = std::chrono::steady_clock::now();
+      const auto elapsed = probe.active(opened_at, now);
+      if (retry_quiet && recovery::monitor_probe::retry_quiet(status, reopen_count, probe.active(*recovering_since, now), elapsed)) {
+        // No held frame on WAIT_TIMEOUT. Keep the same batch limits, mode,
+        // output and encoder. A second miss follows the usual fallback path.
+        BOOST_LOG(info) << "Capture recovery: retrying quiet duplication on the same device";
+        return recover_access() ? capture_e::timeout : capture_e::reinit;
+      }
       const bool presented = status == S_OK && frame_info.LastPresentTime.QuadPart != 0;
       if (probe_monitor) {
         probe.observed(presented, elapsed);

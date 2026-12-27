@@ -80,6 +80,12 @@ namespace platf::dxgi::recovery {
       return timeout < grace ? timeout : grace;
     }
 
+    /** @brief One cheap same-device retry, only if no resource was acquired on the first reopen. */
+    static bool retry_quiet(HRESULT result, unsigned openings, duration batch, duration elapsed) {
+      return result == DXGI_ERROR_WAIT_TIMEOUT && openings == 1 && elapsed >= grace &&
+             can_reopen(openings, batch);
+    }
+
     /** @brief Only an observed timeout or pointer-only update can schedule the monitor fallback. */
     void observed(bool presented, duration elapsed) {
       missed = !presented && elapsed >= grace;
