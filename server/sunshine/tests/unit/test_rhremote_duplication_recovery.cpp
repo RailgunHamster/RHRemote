@@ -103,11 +103,62 @@ namespace {
     check(!share_gpu(0x10de, 0xe20b));
     constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
     constexpr auto normal = DXGI_MODE_ROTATION_IDENTITY;
+    auto initial = mode;
+    initial.ModeDesc.Format = bgra;
+    initial.Rotation = normal;
+    check(startup_compatible(initial, 2520, 1680));
+    check(!startup_compatible(initial, 3840, 2160));
+    check(!startup_compatible(initial, 2520, 0));
+    initial.Rotation = DXGI_MODE_ROTATION_ROTATE90;
+    check(!startup_compatible(initial, 2520, 1680));
+    initial.Rotation = DXGI_MODE_ROTATION_UNSPECIFIED;
+    check(startup_compatible(initial, 2520, 1680));
+    initial.ModeDesc.Format = DXGI_FORMAT_UNKNOWN;
+    check(!startup_compatible(initial, 2520, 1680));
+    initial.ModeDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    check(!startup_compatible(initial, 2520, 1680));
     check(compatible_monitor(true, false, bgra, normal));
     check(!compatible_monitor(false, false, bgra, normal));
     check(!compatible_monitor(true, true, bgra, normal));
     check(!compatible_monitor(true, false, DXGI_FORMAT_R16G16B16A16_FLOAT, normal));
     check(!compatible_monitor(true, false, bgra, DXGI_MODE_ROTATION_ROTATE90));
+
+    monitor_probe probe;
+    check(monitor_probe::limit(0ms) == 0ms);
+    check(monitor_probe::limit(16ms) == 16ms);
+    check(monitor_probe::limit(200ms) == 50ms);
+    probe.reopened();
+    check(!probe.due(true, false));  // Reopened but no acquisition attempted.
+    probe.observed(false, 49ms);
+    check(!probe.due(true, false));
+    probe.observed(true, 50ms);
+    check(!probe.due(true, false));  // A real presentation wins at the boundary.
+    probe.observed(false, 50ms);
+    check(!probe.due(true, true));  // A pointer-only frame still needs releasing.
+    check(probe.due(true, false));
+    check(!probe.due(false, false));
+    probe.reopened();
+    check(!probe.due(true, false));  // A second loss cannot inherit a prior miss.
+    probe.observed(true, 900ms);
+    check(!probe.due(true, false));
+
+    // Real handover sequence: first reopen at +1 ms, WGC at +82 ms,
+    // worker retired at +2786 ms, ACCESS_LOST again at +2796 ms.
+    const auto start = monitor_probe::clock::time_point {};
+    check(!can_reopen(1, probe.active(start, start + 2796ms)));
+    probe.returned(start + 82ms, start + 2786ms);
+    check(probe.active(start, start + 2796ms) == 92ms);
+    check(can_reopen(1, probe.active(start, start + 2796ms)));
+    check(!can_reopen(4, probe.active(start, start + 2796ms)));
+    check(classify(false, probe.active(start + 1ms, start + 2796ms)) == frame::wait);
+    check(classify(false, probe.active(start + 1ms, start + 3555ms)) == frame::rebuild);
+    check(!can_reopen(2, probe.active(start, start + 3954ms)));
+    probe.reopened();
+    check(probe.active(start + 2796ms, start + 2812ms) == 16ms);
+    check(probe.active(start + 2812ms, start + 3662ms) == 850ms);
+    // A second notification cannot replenish the first batch.
+    probe.returned(start + 3954ms, start + 4000ms);
+    check(!can_reopen(2, probe.active(start, start + 4000ms)));
   }
 
   /** @brief A stalled or idle output must not repeatedly reopen DXGI on the capture thread. */

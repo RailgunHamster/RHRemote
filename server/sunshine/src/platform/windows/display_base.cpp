@@ -80,7 +80,7 @@ namespace platf::dxgi {
     return FAILED(status) ? status : output1->DuplicateOutput(owner->device.get(), &dup);
   }
 
-  int duplication_t::init(display_base_t *display) {
+  int duplication_t::init(display_base_t *display, bool sdr_vram) {
     rhremote::scope rh_scope("dda_duplicate_output");
     owner = display;
     display->capture_format = DXGI_FORMAT_UNKNOWN;
@@ -105,6 +105,11 @@ namespace platf::dxgi {
     DXGI_OUTDUPL_DESC dup_desc;
     dup->GetDesc(&dup_desc);
     original_mode = dup_desc;
+    DXGI_ADAPTER_DESC adapter_desc {};
+    startup_compatible = sdr_vram && default_desktop &&
+                         recovery::startup_compatible(original_mode, owner->width_before_rotation, owner->height_before_rotation) &&
+                         SUCCEEDED(owner->adapter->GetDesc(&adapter_desc)) &&
+                         recovery::share_gpu(adapter_desc.VendorId, adapter_desc.DeviceId);
 
     BOOST_LOG(info) << "Desktop resolution ["sv << dup_desc.ModeDesc.Width << 'x' << dup_desc.ModeDesc.Height << ']';
     BOOST_LOG(info) << "Desktop format ["sv << display->dxgi_format_to_string(dup_desc.ModeDesc.Format) << ']';
@@ -139,11 +144,12 @@ namespace platf::dxgi {
     const auto now = std::chrono::steady_clock::now();
     prefer_raster = recovering_since.has_value() || (last_loss && now - *last_loss <= 5s);
     last_loss = now;
-    if (!default_desktop || owner->capture_format == DXGI_FORMAT_UNKNOWN ||
+    const bool before_first = owner->capture_format == DXGI_FORMAT_UNKNOWN;
+    if (!default_desktop || (before_first && !startup_compatible) ||
         !owner->factory->IsCurrent() || FAILED(owner->device->GetDeviceRemovedReason())) {
       return false;
     }
-    if (recovering_since && !recovery::can_reopen(reopen_count, now - *recovering_since)) {
+    if (recovering_since && !recovery::can_reopen(reopen_count, probe.active(*recovering_since, now))) {
       BOOST_LOG(info) << "Capture recovery: reopen limit reached after " << reopen_count << " attempts";
       return false;
     }
@@ -174,6 +180,11 @@ namespace platf::dxgi {
       reopen_count = 0;
     }
     ++reopen_count;
+    if (before_first) {
+      reopened_before_first = true;
+      BOOST_LOG(info) << "Capture recovery: restored SDR duplication before the first texture";
+    }
+    probe.reopened();
     opened_at = std::chrono::steady_clock::now();
     BOOST_LOG(info) << "Capture recovery: same output reopened in "
                     << std::chrono::duration_cast<std::chrono::milliseconds>(opened_at - start).count()
@@ -196,20 +207,27 @@ namespace platf::dxgi {
     return next_frame(frame_info, std::min(timeout, 34ms), res_p);
   }
 
-  capture_e duplication_t::next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p) {
+  capture_e duplication_t::next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p, bool probe_monitor) {
     auto capture_status = release_frame();
     if (capture_status != capture_e::ok) {
       return capture_status;
     }
 
+    if (recovering_since && probe_monitor) {
+      timeout = recovery::monitor_probe::limit(timeout);
+    }
     auto status = dup->AcquireNextFrame(timeout.count(), &frame_info, res_p);
 
     if (recovering_since && (status == S_OK || status == DXGI_ERROR_WAIT_TIMEOUT)) {
       if (status == S_OK) {
         has_frame = true;
       }
-      const auto elapsed = std::chrono::steady_clock::now() - opened_at;
-      const auto next = recovery::classify(status == S_OK && frame_info.LastPresentTime.QuadPart != 0, elapsed);
+      const auto elapsed = probe.active(opened_at, std::chrono::steady_clock::now());
+      const bool presented = status == S_OK && frame_info.LastPresentTime.QuadPart != 0;
+      if (probe_monitor) {
+        probe.observed(presented, elapsed);
+      }
+      const auto next = recovery::classify(presented, elapsed);
       if (next == recovery::frame::ready) {
         RECT bounds {};
         if (!raster_bounds(bounds) || FAILED(owner->device->GetDeviceRemovedReason())) {

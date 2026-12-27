@@ -50,11 +50,66 @@ namespace platf::dxgi::recovery {
     return vendor == 0x8086 && device == 0xe20b;
   }
 
+  /** @brief Without a real texture yet, the duplication must match the SDR encoder's dummy surface. */
+  inline bool startup_compatible(const DXGI_OUTDUPL_DESC &mode, int width, int height) {
+    return width > 0 && height > 0 && mode.ModeDesc.Width == static_cast<UINT>(width) &&
+           mode.ModeDesc.Height == static_cast<UINT>(height) && mode.ModeDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
+           (mode.Rotation == DXGI_MODE_ROTATION_IDENTITY || mode.Rotation == DXGI_MODE_ROTATION_UNSPECIFIED);
+  }
+
   /** @brief Only switch an automatic SDR desktop stream whose existing textures can be reused without conversion. */
   inline bool compatible_monitor(bool automatic, bool window, DXGI_FORMAT format, DXGI_MODE_ROTATION rotation) {
     return automatic && !window && format == DXGI_FORMAT_B8G8R8A8_UNORM &&
            (rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED);
   }
+
+  /** @brief Do not launch a replacement worker until a reopened interface has actually been polled. */
+  class monitor_probe {
+  public:
+    using clock = std::chrono::steady_clock;
+    using duration = clock::duration;
+    static constexpr auto grace = std::chrono::milliseconds(50);
+
+    /** @brief A new interface must get its own chance to present, even after a long driver call. */
+    void reopened() {
+      missed = false;
+    }
+
+    /** @brief Keep the normal zero-wait pacing poll and cap a blocking first-presentation probe. */
+    static std::chrono::milliseconds limit(std::chrono::milliseconds timeout) {
+      return timeout < grace ? timeout : grace;
+    }
+
+    /** @brief Only an observed timeout or pointer-only update can schedule the monitor fallback. */
+    void observed(bool presented, duration elapsed) {
+      missed = !presented && elapsed >= grace;
+    }
+
+    /** @brief Release pointer-only frames before switching capture sources. */
+    bool due(bool recovering, bool held) const {
+      return missed && recovering && !held;
+    }
+
+    /** @brief The single allowed WGC attempt has its own launch and first-frame deadlines. */
+    void returned(clock::time_point start, clock::time_point end) {
+      if (worker_end == worker_start && end > start) {
+        worker_start = start;
+        worker_end = end;
+      }
+    }
+
+    /** @brief Exclude only the part of a duplication wait spent with the monitor worker. */
+    duration active(clock::time_point from, clock::time_point now) const {
+      const auto start = from < worker_start ? worker_start : from;
+      const auto end = now < worker_end ? now : worker_end;
+      return now - from - (end > start ? end - start : duration::zero());
+    }
+
+  private:
+    bool missed = false;
+    clock::time_point worker_start {};
+    clock::time_point worker_end {};
+  };
 
   /** @brief Probe only while the fallback is delivering changes. Back off if duplication keeps failing. */
   class raster_retry {

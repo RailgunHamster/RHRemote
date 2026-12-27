@@ -605,18 +605,20 @@ namespace platf::dxgi {
      * @brief Initialize Desktop Duplication capture for the selected display.
      *
      * @param display Display object or identifier associated with the operation.
+     * @param sdr_vram Allow recovery before the first real SDR hardware texture on supported outputs.
      * @return 0 on success; nonzero or negative platform status on failure.
      */
-    int init(display_base_t *display);
+    int init(display_base_t *display, bool sdr_vram = false);
     /**
      * @brief Acquire the next frame from the Windows capture backend.
      *
      * @param frame_info Frame info.
      * @param timeout Maximum time to wait for the operation.
      * @param res_p Res p.
+     * @param probe_monitor Give a reopened duplication a short poll before considering WGC.
      * @return Capture status for the frame acquisition attempt.
      */
-    capture_e next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p);
+    capture_e next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p, bool probe_monitor = false);
     /**
      * @brief Reopen the same output while raster capture remains available.
      * @param frame_info Metadata for a successfully acquired frame.
@@ -643,6 +645,20 @@ namespace platf::dxgi {
     /** @brief Prove that an SDR raster sample still refers to the original normal desktop and output. */
     bool raster_bounds(RECT &bounds) const;
 
+    /** @brief A slow reopen alone is never a reason to start a second capture process. */
+    bool monitor_due() const {
+      return probe.due(recovering_since.has_value(), has_frame);
+    }
+
+    /** @brief Resume the same duplication budget after retiring a worker with no first frame. */
+    bool resume_after_monitor(std::chrono::steady_clock::time_point start) {
+      if (!reopened_monitor()) {
+        return false;
+      }
+      probe.returned(start, std::chrono::steady_clock::now());
+      return true;
+    }
+
     /** @brief Return only a successfully reopened and still identical interactive output. */
     const DXGI_OUTPUT_DESC *reopened_monitor() const {
       RECT bounds {};
@@ -652,6 +668,7 @@ namespace platf::dxgi {
                nullptr;
     }
     bool prefer_raster {};  ///< Repeated loss or a reopened duplication that never presented.
+    bool reopened_before_first {};  ///< Verify the actual first texture against the encoder's BGRA dummy surface.
     ~duplication_t();
 
   private:
@@ -660,9 +677,11 @@ namespace platf::dxgi {
     std::optional<std::chrono::steady_clock::time_point> last_loss;  ///< Distinguish transient and recurring interface loss.
     DXGI_OUTDUPL_DESC original_mode {};  ///< Capture mode of the original healthy interface.
     bool default_desktop {};  ///< Original duplication was created on the normal interactive desktop.
+    bool startup_compatible {};  ///< Original duplication matches a supported, unrotated SDR hardware stream.
     std::optional<std::chrono::steady_clock::time_point> recovering_since;  ///< Start of the bounded batch of reopen attempts.
     std::chrono::steady_clock::time_point opened_at {};  ///< Start of the first-presentation wait for this interface.
     unsigned reopen_count {};  ///< Successful reopens without an intervening desktop presentation.
+    recovery::monitor_probe probe;  ///< Await a real poll on each reopened interface.
 
     /** @brief Duplicate the original output once with the original capture formats. */
     HRESULT open();
@@ -762,9 +781,10 @@ namespace platf::dxgi {
 
   private:
     bool tried_monitor {};  ///< At most one worker launch per live duplication session.
+    std::chrono::steady_clock::time_point monitor_launch {};  ///< Start of the one allowed worker attempt.
     std::optional<std::chrono::steady_clock::time_point> monitor_started;  ///< Bound the initial wait for real pixels.
     /** @brief On the affected adapter try a same-monitor replacement without resetting the encoder. */
-    void try_monitor_recovery();
+    capture_e try_monitor_recovery();
   };
 
   /**

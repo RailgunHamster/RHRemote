@@ -1355,30 +1355,35 @@ namespace platf::dxgi {
     return true;
   }
 
-  void display_ddup_vram_t::try_monitor_recovery() {
+  capture_e display_ddup_vram_t::try_monitor_recovery() {
     const auto monitor = dup.reopened_monitor();
     if (!monitor) {
-      return;
+      return capture_e::reinit;
     }
     tried_monitor = true;
     DXGI_ADAPTER_DESC desc {};
     if (!recovery::compatible_monitor(config::video.capture.empty(), !!window_target, capture_format, display_rotation) || !capture_context::is_system_process() || FAILED(adapter->GetDesc(&desc)) || !recovery::share_gpu(desc.VendorId, desc.DeviceId)) {
-      return;
+      return capture_e::ok;
     }
+    monitor_launch = std::chrono::steady_clock::now();
     auto replacement = platf::window_capture::broker_t::start_monitor(device.get(), *monitor, capture_format, client_frame_rate);
-    if (!replacement || !dup.reopened_monitor() || replacement->size() != std::make_pair(width_before_rotation, height_before_rotation)) {
-      return;
+    if (!replacement) {
+      return dup.resume_after_monitor(monitor_launch) ? capture_e::ok : capture_e::reinit;
+    }
+    if (!dup.reopened_monitor() || replacement->size() != std::make_pair(width_before_rotation, height_before_rotation)) {
+      return capture_e::reinit;
     }
     window_broker = std::move(replacement);
-    dup.reset();
-    last_frame_variant = std::monostate {};
+    // Keep the verified interface until the worker has actually delivered a usable frame.
+    // A successful worker handshake by itself does not prove capture is working.
     monitor_started = std::chrono::steady_clock::now();
     BOOST_LOG(info) << "Capture recovery: trying interactive WGC on the original encoder";
+    return capture_e::ok;
   }
 
   capture_e display_ddup_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
-    if (!tried_monitor) {
-      try_monitor_recovery();
+    if (!tried_monitor && dup.monitor_due() && try_monitor_recovery() != capture_e::ok) {
+      return capture_e::reinit;
     }
     if (window_broker) {
       texture2d_t source;
@@ -1391,10 +1396,23 @@ namespace platf::dxgi {
         if (result == capture_e::timeout && (!monitor_started || std::chrono::steady_clock::now() - *monitor_started < 1250ms)) {
           return result;
         }
+        if (result == capture_e::timeout && monitor_started) {
+          // Shutdown can block too. Revalidate the original output *after* retiring
+          // the worker and preserve the elapsed DXGI time and reopen count.
+          window_broker.reset();
+          monitor_started.reset();
+          if (!dup.resume_after_monitor(monitor_launch)) {
+            return capture_e::reinit;
+          }
+          BOOST_LOG(info) << "Capture recovery: WGC has no first frame, resuming original duplication budget";
+          return capture_e::timeout;
+        }
         return capture_e::reinit;
       }
       const auto copied = copy_wgc_frame(pull_free_image_cb, img_out, source, timestamp);
       if (monitor_started && copied == capture_e::ok) {
+        dup.reset();
+        last_frame_variant = std::monostate {};
         monitor_started.reset();
         BOOST_LOG(info) << "Capture recovery: WGC presented on original encoder";
       }
@@ -1404,7 +1422,9 @@ namespace platf::dxgi {
     DXGI_OUTDUPL_FRAME_INFO frame_info;
 
     resource_t::pointer res_p {};
-    auto capture_status = dup.next_frame(frame_info, timeout, &res_p);
+    const bool probe_monitor = !tried_monitor && recovery::compatible_monitor(
+      config::video.capture.empty(), !!window_target, capture_format, display_rotation);
+    auto capture_status = dup.next_frame(frame_info, timeout, &res_p, probe_monitor);
     resource_t res {res_p};
 
     if (capture_status != capture_e::ok) {
@@ -1475,6 +1495,10 @@ namespace platf::dxgi {
 
       // If we don't know the capture format yet, grab it from this texture
       if (capture_format == DXGI_FORMAT_UNKNOWN) {
+        if (dup.reopened_before_first && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+          BOOST_LOG(info) << "Capture reinit: first texture after recovery did not match the SDR encoder";
+          return capture_e::reinit;
+        }
         capture_format = desc.Format;
         BOOST_LOG(info) << "Capture format ["sv << dxgi_format_to_string(capture_format) << ']';
       }
@@ -1789,7 +1813,7 @@ namespace platf::dxgi {
   }
 
   int display_ddup_vram_t::init(const ::video::config_t &config, const std::string &display_name) {
-    if (display_base_t::init(config, display_name) || dup.init(this)) {
+    if (display_base_t::init(config, display_name) || dup.init(this, !config.dynamicRange && !window_target)) {
       return -1;
     }
 
