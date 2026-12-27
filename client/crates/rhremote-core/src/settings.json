@@ -3,7 +3,6 @@
  {"key":"width","label":"画面宽度","tab":"video","type":"number","min":320,"max":8192,"step":2},
  {"key":"height","label":"画面高度","tab":"video","type":"number","min":320,"max":8192,"step":2},
  {"key":"fps","label":"帧率","tab":"video","type":"number","min":10,"max":240,"step":1},
- {"key":"bitrateMbps","label":"码率（Mbps）","tab":"video","type":"number","min":1,"max":300,"step":1},
  {"key":"codec","label":"视频编码","tab":"video","type":"select","options":[["auto","自动"],["H.264","H.264"],["HEVC","HEVC"],["AV1","AV1"]]},
  {"key":"hdr","label":"HDR","tab":"video","type":"bool","help":"需要主机、屏幕和解码器支持。"},
  {"key":"audioEnabled","label":"播放远程声音","tab":"audio","type":"bool"},
@@ -27,6 +26,5 @@
  {"key":"fullRange","label":"完整色彩范围","tab":"advanced","type":"bool","platforms":["android"]},
  {"key":"statistics","label":"显示性能统计","tab":"advanced","type":"bool"},
  {"key":"networkMode","label":"连接网络","tab":"network","type":"select","options":[["auto","自动选择"],["lan","局域网"],["tailscale","Tailscale"],["internet","外网地址"]]},
- {"key":"packetSizeAuto","label":"自动分包（兼容 VPN / 流量）","tab":"network","type":"bool","help":"开启时按连接路径决定分包，Tailscale 使用 1024 字节；关闭后使用高级页的手动值。"},
- {"key":"remoteBitrateMbps","label":"外网码率上限（Mbps，0 沿用画面设置）","tab":"network","type":"number","min":0,"max":300,"step":1}
+ {"key":"packetSizeAuto","label":"自动分包（兼容 VPN / 流量）","tab":"network","type":"bool","help":"开启时按连接路径决定分包，Tailscale 使用 1024 字节；关闭后使用高级页的手动值。"}
 ]

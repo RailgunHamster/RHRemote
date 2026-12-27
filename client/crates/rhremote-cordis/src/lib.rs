@@ -56,7 +56,7 @@ fn legacy_rate(input: Budget) -> u32 {
     (samples
         .saturating_mul(25)
         .div_ceil(1920 * 1080 * 30)
-        .clamp(1, 25) as u32)
+        .clamp(1, 60) as u32)
         .min(input.ceiling)
 }
 

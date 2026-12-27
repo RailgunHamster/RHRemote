@@ -10,16 +10,8 @@ public final class RhSettings {
     public static synchronized JSONArray catalog(Context c){
         if(catalog!=null)return catalog;
         try{
-            JSONArray original=new JSONArray(asset(c,"rhremote-settings.json"));
-            for(int i=0;i<original.length();i++)if(original.getJSONObject(i).getString("key").equals("bitrateAuto")){catalog=original;return catalog;}
-            JSONObject automatic=new JSONObject(asset(c,"rhremote-auto-bitrate.json"));
-            JSONArray merged=new JSONArray();boolean inserted=false;
-            for(int i=0;i<original.length();i++){
-                JSONObject field=original.getJSONObject(i);
-                if(field.getString("key").equals("bitrateMbps")){merged.put(automatic);inserted=true;}
-                merged.put(field);
-            }
-            if(!inserted)merged.put(automatic);catalog=merged;return catalog;
+            catalog=new JSONArray(asset(c,"rhremote-settings.json"));
+            return catalog;
         }catch(Exception e){throw new IllegalStateException("settings catalog unavailable",e);}
     }
     private static String asset(Context c,String name)throws IOException{

@@ -94,17 +94,25 @@ public final class RhProfile {
         return RhModules.packetSize(width,height,fps,remote?2:1,ceiling);
     }
     public int initialBitrateMbps(String address,String route){
-        boolean remote=route==null?!RhNetwork.kind(address).equals("lan")||address.equals("127.77.0.2"):!route.equals("lan");long pixels=(long)width*height*fps;int nominal=(int)Math.max(1,Math.min(25,(pixels*25+1920L*1080*30-1)/(1920L*1080*30)));int cap=route!=null&&(route.equals("relay")||route.equals("tailscale_relay"))||route==null&&address.equals("127.77.0.2")?3:remote?6:25;int selected=bitrateAuto?Math.min(nominal,cap):bitrateMbps;int ceiling=remote&&remoteBitrateMbps>0?Math.min(selected,remoteBitrateMbps):selected;
-        int maximum=remote&&remoteBitrateMbps>0?Math.min(cap,remoteBitrateMbps):cap;
-        return bitrateAuto?RhModules.startingRate(width,height,fps,cap==3?3:remote?2:1,maximum,ceiling):ceiling;
+        boolean remote=route==null ? !RhNetwork.kind(address).equals("lan") || address.equals("127.77.0.2") : !route.equals("lan");
+        boolean relay=route==null ? address.equals("127.77.0.2") : route.equals("relay") || route.equals("tailscale_relay");
+        int ceiling=relay ? 3 : remote ? 6 : 60;
+        long units=1920L*1080*30;
+        int nominal=(int)Math.max(1,Math.min(ceiling,((long)width*height*fps*25+units-1)/units));
+        return RhModules.startingRate(width,height,fps,relay?3:remote?2:1,ceiling,nominal);
     }
-    public void applyNetwork(String address,PreferenceConfiguration p){apply(p);if(bitrateAuto){JSONObject network=RhNetwork.state();String route=id.equals(network.optString("uuid"))?network.optString("route",null):null;p.bitrate=initialBitrateMbps(address,route)*1000;}else if(remoteConfiguration(address)==com.limelight.nvstream.StreamConfiguration.STREAM_CFG_REMOTE&&remoteBitrateMbps>0)p.bitrate=Math.min(bitrateMbps,remoteBitrateMbps)*1000;}
+    public void applyNetwork(String address,PreferenceConfiguration p){
+        apply(p);
+        JSONObject network=RhNetwork.state();
+        String route=id.equals(network.optString("uuid"))?network.optString("route",null):null;
+        p.bitrate=initialBitrateMbps(address,route)*1000;
+    }
     public void apply(PreferenceConfiguration p){
-        p.width=width;p.height=height;p.fps=fps;p.bitrate=bitrateMbps*1000;p.touchscreenTrackpad=trackpad;p.enablePerfOverlay=statistics;
+        p.width=width;p.height=height;p.fps=fps;p.bitrate=initialBitrateMbps("",null)*1000;p.touchscreenTrackpad=trackpad;p.enablePerfOverlay=statistics;
         p.framePacing=framePacing?PreferenceConfiguration.FRAME_PACING_BALANCED:PreferenceConfiguration.FRAME_PACING_MIN_LATENCY;
         p.videoFormat="auto".equals(codec)?PreferenceConfiguration.FormatOption.AUTO:"AV1".equals(codec)?PreferenceConfiguration.FormatOption.FORCE_AV1:"H.264".equals(codec)?PreferenceConfiguration.FormatOption.FORCE_H264:PreferenceConfiguration.FormatOption.FORCE_HEVC;
         p.audioConfiguration="5.1-surround".equals(audioConfig)?MoonBridge.AUDIO_CONFIGURATION_51_SURROUND:"7.1-surround".equals(audioConfig)?MoonBridge.AUDIO_CONFIGURATION_71_SURROUND:MoonBridge.AUDIO_CONFIGURATION_STEREO;
         p.playHostAudio=playHostAudio;p.enableHdr=hdr;p.onscreenController=onScreenController;p.fullRange=fullRange;p.absoluteMouseMode=absoluteMouse;
     }
-    public String summary(){return width+" × "+height+" · "+fps+" 帧 · "+(bitrateAuto?"自动（连接时）":bitrateMbps+" Mbps");}
+    public String summary(){return width+" × "+height+" · "+fps+" 帧 · "+"自动码率";}
 }

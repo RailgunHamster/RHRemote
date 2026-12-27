@@ -195,7 +195,7 @@ public final class RhDeviceBrowser extends LinearLayout {
         availability.setText(online?"在线":RhDeviceCheck.reachability(d,check).equals("unknown")?"待检查":"离线");availability.setTextColor(online?green:muted);
         endpoints.setText(RhNetwork.savedSummary(shared,d));lastRoute.setText(RhNetwork.lastRoute(d.uuid));
         connect.setText(RhDeviceCheck.primaryLabel(d,check));checkNotice.setText(RhDeviceCheck.hint(d,check));checkNotice.setTextColor(RhDeviceCheck.failed(check)?failure:muted);checkNotice.setVisibility(checkNotice.length()==0?GONE:VISIBLE);RhProfile p=RhProfile.load(activity,shared,d.uuid);
-        String[] data={p.width+" × "+p.height,p.fps+" FPS",p.bitrateAuto?"自动（连接时）":p.bitrateMbps+" Mbps",address(shared,d),RhDeviceCheck.label(d,check),p.codec,p.audioEnabled?"开启":"关闭",p.displayMode.equals("virtual")?"虚拟屏":"自动"};
+        String[] data={p.width+" × "+p.height,p.fps+" FPS","自动",address(shared,d),RhDeviceCheck.label(d,check),p.codec,p.audioEnabled?"开启":"关闭",p.displayMode.equals("virtual")?"虚拟屏":"自动"};
         for(int i=0;i<values.length;i++)values[i].setText(data[i]);values[4].setTextColor(pairingColor(d,check));
         if(selectionChanged){
             // ScrollView may reveal the previous focused child during its next layout.

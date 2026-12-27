@@ -281,7 +281,7 @@ pub fn policy_for_route(profile: &Profile, address: &str,route:Option<&str>) -> 
         } else {
             profile.packet_size
         },
-        bitrate_mbps:if profile.bitrate_auto{crate::bitrate::initial_mbps(profile,address,route)}else if remote&&profile.remote_bitrate_mbps>0{profile.bitrate_mbps.min(profile.remote_bitrate_mbps)}else{profile.bitrate_mbps},
+        bitrate_mbps: crate::bitrate::initial_mbps(profile, address, route),
     }
 }
 
@@ -321,13 +321,13 @@ mod tests {
         assert!(addresses("pc", &(0..8).map(|i| format!("pc{i}")).collect::<Vec<_>>()).is_err());
     }
     #[test]
-    fn vpn_policy_does_not_overwrite_quality_and_manual_override_is_explicit() {
+    fn legacy_rate_caps_do_not_override_vpn_policy() {
         let mut p = Profile::default();
         assert_eq!(policy(&p, "192.168.0.104").packet_size, 0);
         assert_eq!(policy(&p, "100.73.139.109").packet_size, 1024);
-        assert_eq!(policy(&p, "100.73.139.109").bitrate_mbps, 25);
+        assert_eq!(policy(&p, "100.73.139.109").bitrate_mbps, 6);
         p.remote_bitrate_mbps = 15;
-        assert_eq!(policy(&p, "100.73.139.109").bitrate_mbps, 15);
+        assert_eq!(policy(&p, "100.73.139.109").bitrate_mbps, 6);
         assert_eq!(policy(&p, "192.168.0.104").bitrate_mbps, 25);
         p.packet_size_auto = false;
         p.packet_size = 1200;

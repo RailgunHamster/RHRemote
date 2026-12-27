@@ -48,9 +48,9 @@ public class RhProfileCopyFlowTest {
     }
     @Test public void leavingPreviewCanStayDiscardOrSaveTheOriginalDraftWithoutAcceptingSource()throws Exception{
         for(String choice:new String[]{"stay","discard","save"}){
-            home.perform("settings.input",RhActions.obj("key","bitrateMbps","value","37"));preview();home.perform("app.settings.tab",RhActions.obj("tab","about"));home.perform("navigation.resolve",RhActions.obj("choice",choice));
+            home.perform("settings.input",RhActions.obj("key","fps","value","37"));preview();home.perform("app.settings.tab",RhActions.obj("tab","about"));home.perform("navigation.resolve",RhActions.obj("choice",choice));
             if(choice.equals("stay")){assertEquals("profile-copy",home.state().getString("page"));home.perform("settings.copy.cancel",RhActions.obj());home.perform("settings.cancel",RhActions.obj());}
-            else{assertEquals("global-settings",home.state().getString("page"));assertTrue(home.state().isNull("profileCopy"));assertEquals(choice.equals("save")?37:25,RhProfile.load(activity,"host").bitrateMbps);assertNotEquals(1280,RhProfile.load(activity,"host").width);}
+            else{assertEquals("global-settings",home.state().getString("page"));assertTrue(home.state().isNull("profileCopy"));assertEquals(choice.equals("save")?37:30,RhProfile.load(activity,"host").fps);assertNotEquals(1280,RhProfile.load(activity,"host").width);}
             home.perform("device.settings.open",RhActions.obj("uuid","host"));
         }
     }

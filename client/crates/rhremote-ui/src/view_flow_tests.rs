@@ -137,40 +137,23 @@ fn desktop_resolution_follows_by_default_and_remembers_manual_edits() {
 }
 
 #[test]
-fn automatic_bitrate_uses_real_controls_and_keeps_manual_edits_at_both_widths(){
+fn automatic_rate_replaces_numeric_fields_at_both_widths() {
     backend();
-    fn reveal(f:&mut Flow,label:&str,role:AccessibleRole)->ElementHandle{
-        for _ in 0..24{
-            let viewport=ElementHandle::find_by_element_id(&f.ui,"MainWindow::form-scroll").next().unwrap();
-            let area=viewport.absolute_position();
-            if let Some(item)=ElementHandle::find_by_accessible_label(&f.ui,label).find(|item|item.accessible_role()==Some(role)){
-                let p=item.absolute_position();let height=item.size().height;
-                if p.y>=area.y && p.y+height<=area.y+viewport.size().height{return item;}
-                viewport.scroll(0.,area.y+8.-p.y);
-            }else{viewport.scroll(0.,-100.);}
-            f.refresh();
+    for dark in [false, true] {
+        for (width, height) in [(720.,560.),(1180.,780.)] {
+            let mut f = Flow::new(width,height);
+            if dark { f.input("appearance.toggle", ""); }
+            f.input("device.settings.open", "host");
+            for key in ["bitrateAuto", "bitrateMbps", "remoteBitrateMbps"] {
+                assert!(!f.controller.state()["settingsCatalog"].as_array().unwrap().iter().any(|field| field["key"] == key));
+            }
+            assert_eq!(f.command("settings.input","bitrateMbps=13")["ok"],false);
+            f.input("settings.tab","audio");
+            f.input("settings.tab","video");
+            assert_eq!(f.click("保存","settings.save","")["ok"],true);
+            f.capture(&format!("auto-bitrate-{width}-{dark}"));
         }
-        panic!("Profile control {label} did not become visible");
     }
-    for dark in [false,true]{for(width,height)in[(720.,560.),(1180.,780.)]{
-        let mut f=Flow::new(width,height);if dark{f.input("appearance.toggle","");}f.input("device.settings.open","host");
-        f.input("settings.input","bitrateMbps=41");
-        let toggle=reveal(&mut f,"自动码率（连接时）：关闭",AccessibleRole::Button);
-        assert_eq!(f.activate(toggle,"自动码率（连接时）：关闭","settings.set","bitrateAuto=toggle")["ok"],true);
-        assert_eq!(f.controller.state()["draft"]["bitrateAuto"],true);assert_eq!(f.controller.state()["draft"]["bitrateMbps"],41);
-        let label=f.controller.state()["settingsCatalog"].as_array().unwrap().iter().find(|meta|meta["key"]=="bitrateMbps").unwrap()["label"].as_str().unwrap().to_owned();
-        let editor=reveal(&mut f,&label,AccessibleRole::TextInput);
-        assert_eq!(editor.accessible_enabled(),Some(false));
-        assert_eq!(f.command("settings.input","bitrateMbps=13")["ok"],false);
-        f.input("settings.tab","audio");f.input("settings.tab","video");
-        let toggle=reveal(&mut f,"自动码率（连接时）：开启",AccessibleRole::Button);
-        assert_eq!(f.activate(toggle,"自动码率（连接时）：开启","settings.set","bitrateAuto=toggle")["ok"],true);
-        assert_eq!(f.controller.state()["draft"]["bitrateAuto"].as_bool().unwrap_or(false),false);
-        f.input("settings.input","bitrateMbps=unfinished");f.input("settings.set","bitrateAuto=toggle");f.input("settings.set","bitrateAuto=toggle");
-        assert_eq!(f.controller.state()["settingsInputs"]["bitrateMbps"],"unfinished");assert_eq!(f.click("保存","settings.save","")["ok"],false);
-        f.input("settings.set","bitrateAuto=toggle");assert_eq!(f.click("保存","settings.save","")["ok"],true);assert!(f.controller.profile("host").bitrate_auto);
-        f.capture(&format!("auto-bitrate-{width}-{dark}"));
-    }}
 }
 
 #[test]

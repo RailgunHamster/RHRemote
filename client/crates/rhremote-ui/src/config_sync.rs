@@ -221,8 +221,8 @@ pub(crate) fn conflict_items(local: &SharedConfig, remote: &SharedConfig, keys: 
             for (host, p) in profiles {
                 if key == format!("profiles.{client}.{host}") {
                     return format!(
-                        "{} × {} · {} FPS · {} Mbps",
-                        p.width, p.height, p.fps, p.bitrate_mbps
+                        "{} × {} · {} FPS · 自动码率",
+                        p.width, p.height, p.fps
                     );
                 }
             }

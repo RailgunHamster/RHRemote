@@ -38,7 +38,7 @@ public class RhBitrateTest {
             JSONArray cases=new JSONArray(source);
             for(int i=0;i<cases.length();i++){
                 JSONObject c=cases.getJSONObject(i);
-                JSONObject value=RhActions.obj("width",c.optInt("width",1920),"height",c.optInt("height",1080),"fps",30,"bitrateMbps",c.optInt("manual",25),"bitrateAuto",c.optBoolean("auto",true),"remoteBitrateMbps",c.optInt("remoteCap",0),"codec","HEVC","swapButtons",false,"trackpad",false,"statistics",false);
+                JSONObject value=RhActions.obj("width",c.optInt("width",1920),"height",c.optInt("height",1080),"fps",c.optInt("fps",30),"bitrateMbps",c.optInt("manual",25),"bitrateAuto",c.optBoolean("auto",true),"remoteBitrateMbps",c.optInt("remoteCap",0),"codec","HEVC","swapButtons",false,"trackpad",false,"statistics",false);
                 RhProfile profile=RhProfile.fromJson("host",value);String before=profile.json().toString();
                 assertEquals(c.getString("name"),c.getInt("expected"),profile.initialBitrateMbps(c.getString("address"),c.optString("route",null)));
                 JSONObject route=RhActions.obj("uuid","host","selectedAddress",c.getString("address"));if(c.has("route"))route.put("route",c.getString("route"));last.set(null,route);

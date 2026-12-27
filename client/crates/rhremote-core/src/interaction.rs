@@ -110,7 +110,6 @@ pub(crate) fn validated_profile(s:&mut State)->Result<Profile,String> {
     let mut value=serde_json::to_value(s.draft.as_ref().ok_or("请先打开连接设置")?).unwrap();
     for field in settings_catalog().as_array().unwrap() {
         let key=field["key"].as_str().unwrap();if field["type"]!="number"{continue;}
-        if key=="bitrateMbps"&&value["bitrateAuto"]==true{continue;}
         let text=s.settings_inputs.get(key).cloned().unwrap_or_else(||value[key].to_string());
         let tab=field["tab"].as_str().unwrap();let label=field["label"].as_str().unwrap();
         let number=match text.trim().parse::<i64>(){Ok(n)=>n,Err(_)=>return error(s,tab,key,format!("{label}：请输入整数"))};
@@ -267,12 +266,12 @@ mod tests {
     }
     #[test] fn leaving_unsaved_settings_can_stay_discard_or_save_before_continuing(){
         for choice in ["stay","discard","save"]{
-            let c=fixture();input(&c,"bitrateMbps","37");assert_eq!(c.dispatch("app.settings.tab",json!({"tab":"about"}))["ok"],true);
+            let c=fixture();input(&c,"fps","37");assert_eq!(c.dispatch("app.settings.tab",json!({"tab":"about"}))["ok"],true);
             assert_eq!(c.state()["page"],"settings");assert_eq!(c.state()["navigationPrompt"]["kind"],"unsaved-device");
             assert_eq!(c.dispatch("navigation.resolve",json!({"choice":choice}))["ok"],true);
             assert!(c.state()["navigationPrompt"].is_null());
-            if choice=="stay"{assert_eq!(c.state()["page"],"settings");assert_eq!(c.state()["settingsInputs"]["bitrateMbps"],"37");}
-            else {assert_eq!(c.state()["page"],"global-settings");assert!(c.state()["draft"].is_null());assert_eq!(c.profile("host").bitrate_mbps,if choice=="save"{37}else{25});}
+            if choice=="stay"{assert_eq!(c.state()["page"],"settings");assert_eq!(c.state()["settingsInputs"]["fps"],"37");}
+            else {assert_eq!(c.state()["page"],"global-settings");assert!(c.state()["draft"].is_null());assert_eq!(c.profile("host").fps,if choice=="save"{37}else{30});}
             let _=std::fs::remove_file(&c.storage);
         }
     }

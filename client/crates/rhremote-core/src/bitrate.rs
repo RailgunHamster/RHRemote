@@ -1,4 +1,4 @@
-//! Starting-rate selection. Live congestion feedback is a separate capability.
+//! Negotiate an automatic per-route maximum. The host adjusts video below it in-session.
 use crate::Profile;
 
 pub(crate) fn is_manual(value:&bool)->bool{!*value}
@@ -9,13 +9,13 @@ pub fn initial_mbps(profile:&Profile,address:&str,route:Option<&str>)->u32{
     let kind=crate::network::kind(address);
     let remote=route.map_or(kind!="lan"||address=="127.77.0.2",|r|r!="lan");
 
-    let cap=if matches!(route,Some("relay"|"tailscale_relay"))||address=="127.77.0.2"&&route.is_none(){3}else if remote{6}else{25};
-    let selected=if profile.bitrate_auto{cap}else{profile.bitrate_mbps};
-    let ceiling = if remote && profile.remote_bitrate_mbps > 0 { selected.min(profile.remote_bitrate_mbps) } else { selected };
-    if !profile.bitrate_auto { return ceiling; }
+    // Legacy manual and remote rates stay wire-compatible but are not policy inputs.
+    let ceiling = if matches!(route,Some("relay"|"tailscale_relay")) || (address=="127.77.0.2" && route.is_none()) {
+        3
+    } else if remote { 6 } else { 60 };
     crate::cordis::session_rate(crate::cordis::Budget {
         width: profile.width, height: profile.height, fps: profile.fps,
-        route: if cap == 3 { 3 } else if remote { 2 } else { 1 }, ceiling,
+        route: if ceiling == 3 { 3 } else if remote { 2 } else { 1 }, ceiling,
     })
 }
 
@@ -45,7 +45,7 @@ mod tests {
         let auto=Profile{bitrate_auto:true,bitrate_mbps:41,..manual};let encoded=serde_json::to_value(ClientProfile::from_profile(&auto)).unwrap();
         assert_eq!(encoded["bitrateAuto"],true);assert_eq!(serde_json::from_value::<ClientProfile>(encoded.clone()).unwrap().to_profile(),auto);
         for invalid in [json!("true"),json!(1),Value::Null]{let mut value=encoded.clone();value["bitrateAuto"]=invalid;assert!(serde_json::from_value::<ClientProfile>(value).is_err());}
-        let fields=crate::settings_catalog();let fields=fields.as_array().unwrap();let at=fields.iter().position(|f|f["key"]=="bitrateAuto").unwrap();
-        assert_eq!(fields[at+1]["key"],"bitrateMbps");assert_eq!(fields.iter().filter(|f|f["key"]=="bitrateAuto").count(),1);
+        let fields=crate::settings_catalog();
+        assert!(fields.as_array().unwrap().iter().all(|f| !matches!(f["key"].as_str(), Some("bitrateMbps" | "bitrateAuto" | "remoteBitrateMbps"))));
     }
 }

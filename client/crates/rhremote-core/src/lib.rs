@@ -44,7 +44,6 @@ pub mod keyboard;
 pub const ACTIONS: &str = include_str!("actions.json");
 pub fn settings_catalog() -> Value {
     let mut catalog:Value=serde_json::from_str(include_str!("settings.json")).unwrap();
-    let fields=catalog.as_array_mut().unwrap();if !fields.iter().any(|field|field["key"]=="bitrateAuto"){let at=fields.iter().position(|field|field["key"]=="bitrateMbps").unwrap_or(fields.len());fields.insert(at,serde_json::from_str(include_str!("../../../shared/auto-bitrate-setting.json")).unwrap());}
     desktop_catalog::extend(&mut catalog);
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -968,7 +967,7 @@ impl Controller {
             "settings.input" => {
                 if s.draft.is_none(){return Err("请先打开连接设置".into());}
                 let key=args["key"].as_str().ok_or("key required")?;let value=args["value"].as_str().filter(|v|v.len()<=4096).ok_or("输入内容过长")?;
-                if key=="bitrateMbps"&&s.draft.as_ref().is_some_and(|p|p.bitrate_auto){return Err("请先关闭自动码率再修改手动值".into());}
+                if matches!(key, "bitrateMbps" | "remoteBitrateMbps" | "bitrateAuto") { return Err("码率由系统自动调节".into()); }
                 if key=="displayName"{s.draft_display_name=value.into();}else if settings_catalog().as_array().unwrap().iter().any(|f|f["key"]==key&&f["type"]=="number"){s.settings_inputs.insert(key.into(),value.into());}else{return Err("unknown editable field".into());}
                 if cfg!(any(windows, target_os = "macos")) && matches!(key, "width" | "height") {
                     s.draft.as_mut().unwrap().resolution_mode = ResolutionMode::Manual;
@@ -978,7 +977,7 @@ impl Controller {
             "settings.step" => {
                 if s.draft.is_none(){return Err("请先打开连接设置".into());}
                 let key=args["key"].as_str().ok_or("key required")?;let meta=settings_catalog().as_array().unwrap().iter().find(|f|f["key"]==key&&f["type"]=="number").cloned().ok_or("unknown numeric field")?;
-                if key=="bitrateMbps"&&s.draft.as_ref().is_some_and(|p|p.bitrate_auto){return Err("请先关闭自动码率再修改手动值".into());}
+                if matches!(key, "bitrateMbps" | "remoteBitrateMbps" | "bitrateAuto") { return Err("码率由系统自动调节".into()); }
                 let base=serde_json::to_value(s.draft.as_ref().unwrap()).unwrap()[key].as_i64().unwrap();let number=s.settings_inputs.get(key).and_then(|v|v.trim().parse::<i64>().ok()).unwrap_or(base);
                 let sign=match args["direction"].as_str(){Some("up")=>1,Some("down")=>-1,_=>return Err("direction required".into())};
                 if cfg!(any(windows, target_os = "macos")) && matches!(key, "width" | "height") {
@@ -997,8 +996,7 @@ impl Controller {
                 let current = s.draft.as_ref().ok_or("open device settings first")?;
                 let mut value = serde_json::to_value(current).unwrap();
                 let key = args["key"].as_str().ok_or("key required")?;
-                if key=="bitrateMbps"&&current.bitrate_auto{return Err("请先关闭自动码率再修改手动值".into());}
-                if key=="bitrateAuto"&&args["value"]==true{if let Some(number)=s.settings_inputs.get("bitrateMbps").and_then(|text|text.trim().parse::<u32>().ok()).filter(|n|(1..=300).contains(n)){value["bitrateMbps"]=json!(number);s.settings_inputs.remove("bitrateMbps");}}
+                if matches!(key, "bitrateMbps" | "remoteBitrateMbps" | "bitrateAuto") { return Err("码率由系统自动调节".into()); }
                 if key == "displayName" {
                     let name = sync_model::display_name(
                         args["value"]
@@ -1035,7 +1033,7 @@ impl Controller {
                         s.settings_inputs.remove("height");
                     }
                     value[key] = json!(mode);
-                } else if value.get(key).is_some() || key=="bitrateAuto" {
+                } else if value.get(key).is_some() {
                     value[key] = args["value"].clone();s.settings_inputs.remove(key);
                 } else {
                     return Err("unknown profile option".into());
@@ -1928,23 +1926,15 @@ mod tests {
         let _ = fs::remove_file(&c.storage);
     }
     #[test]
-    fn automatic_bitrate_is_per_device_keeps_manual_edits_and_obeys_form_lifetime() {
-        let c=controller();
-        let act=|id:&str,args:Value|{let result=c.dispatch(id,args);assert_eq!(result["ok"],true,"{id}: {result}");};
-        act("device.settings.open",json!({"uuid":"a"}));
-        act("settings.input",json!({"key":"bitrateMbps","value":"41"}));
-        act("settings.set",json!({"key":"bitrateAuto","value":true}));
-        assert_eq!(c.state()["draft"]["bitrateMbps"],41);
-        for(id,args)in[("settings.input",json!({"key":"bitrateMbps","value":"13"})),("settings.step",json!({"key":"bitrateMbps","direction":"up"})),("settings.set",json!({"key":"bitrateMbps","value":13}))]{assert_eq!(c.dispatch(id,args)["ok"],false);}
-        act("settings.tab",json!({"tab":"audio"}));act("settings.tab",json!({"tab":"video"}));
-        assert_eq!(c.state()["draft"]["bitrateAuto"],true);act("settings.cancel",json!({}));assert!(!c.profile("a").bitrate_auto);
-        act("device.settings.open",json!({"uuid":"a"}));act("settings.input",json!({"key":"bitrateMbps","value":"invalid"}));
-        act("settings.set",json!({"key":"bitrateAuto","value":true}));act("settings.set",json!({"key":"bitrateAuto","value":false}));
-        assert_eq!(c.state()["settingsInputs"]["bitrateMbps"],"invalid");assert_eq!(c.dispatch("settings.save",json!({}))["ok"],false);
-        act("settings.set",json!({"key":"bitrateAuto","value":true}));act("settings.save",json!({}));
-        assert!(c.profile("a").bitrate_auto);assert!(!c.profile("b").bitrate_auto);assert_eq!(c.profile("a").bitrate_mbps,25);
-        let reloaded=Controller::new("test",c.storage.clone(),Arc::new(Stub)).unwrap();assert!(reloaded.profile("a").bitrate_auto);
-        let _=fs::remove_file(&c.storage);
+    fn removed_rate_fields_cannot_override_automatic_selection() {
+        let c = controller();
+        assert_eq!(c.dispatch("device.settings.open", json!({"uuid":"a"}))["ok"], true);
+        for key in ["bitrateMbps", "remoteBitrateMbps", "bitrateAuto"] {
+            for id in ["settings.set", "settings.input", "settings.step"] {
+                assert_eq!(c.dispatch(id, json!({"key":key,"value":"3","direction":"up"}))["ok"], false);
+            }
+        }
+        let _ = fs::remove_file(&c.storage);
     }
     #[test]
     fn invalid_settings_are_rejected_without_changing_draft() {

@@ -49,7 +49,7 @@ fn setup(f:&mut Flow,context:&str){
         "devices"=>{},
         "video-manual"|"video-auto"|"video-dirty"|"audio"|"input"|"network"|"advanced"|"advanced-sources"|"copy"|"unsaved-device"=>{
             f.input("device.settings.open","host");let tab=if context.starts_with("video")||context=="unsaved-device"{"video"}else if context=="advanced-sources"||context=="copy"{"advanced"}else{context};f.input("settings.tab",tab);
-            if context=="video-auto"{f.input("settings.set","bitrateAuto=toggle");}
+            if context=="video-auto"{assert_eq!(f.command("settings.set","bitrateAuto=toggle")["ok"],false);}
             if context=="video-dirty"||context=="unsaved-device"{f.input("settings.input","fps=24");}
             if context=="advanced-sources"||context=="copy"{f.input("settings.sources.toggle","");}
             if context=="copy"{f.input("settings.copy.preview","fixture-pad");}

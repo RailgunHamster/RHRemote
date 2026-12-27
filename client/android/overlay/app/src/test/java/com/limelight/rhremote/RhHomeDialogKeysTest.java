@@ -20,7 +20,7 @@ public final class RhHomeDialogKeysTest {
     @Before public void setup(){fixture.create(false);}
     @After public void cleanup(){fixture.cleanup();}
     private AlertDialog dialog(String name)throws Exception{Field field=RhHome.class.getDeclaredField(name);field.setAccessible(true);return (AlertDialog)field.get(fixture.home);}
-    private AlertDialog decision()throws Exception{fixture.home.perform("device.settings.open",RhActions.obj("uuid","host"));fixture.home.perform("settings.input",RhActions.obj("key","bitrateMbps","value","37"));fixture.home.perform("app.settings.tab",RhActions.obj("tab","about"));return dialog("navigationDialog");}
+    private AlertDialog decision()throws Exception{fixture.home.perform("device.settings.open",RhActions.obj("uuid","host"));fixture.home.perform("settings.input",RhActions.obj("key","fps","value","37"));fixture.home.perform("app.settings.tab",RhActions.obj("tab","about"));return dialog("navigationDialog");}
     private boolean key(AlertDialog dialog,int action,int code,int flags){long now=android.os.SystemClock.uptimeMillis();KeyEvent event=new KeyEvent(now,now,action,code,0,0,KeyCharacterMap.VIRTUAL_KEYBOARD,0,flags,InputDevice.SOURCE_KEYBOARD);return code==KeyEvent.KEYCODE_ENTER?dialog.getCurrentFocus().dispatchKeyEvent(event):dialog.dispatchKeyEvent(event);}
     private void press(AlertDialog dialog,int code){assertTrue(key(dialog,KeyEvent.ACTION_DOWN,code,0));assertTrue(key(dialog,KeyEvent.ACTION_UP,code,0));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
     @Test public void escapeContinuesEditingAndKeepsTheDraft()throws Exception{

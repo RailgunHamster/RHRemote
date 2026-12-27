@@ -33,19 +33,17 @@ public class RhFormFlowTest {
     void profile()throws Exception{home.perform("device.settings.open",RhActions.obj("uuid","host"));layout(360,800);}
     String settingLabel(String key)throws Exception{org.json.JSONArray fields=RhSettings.catalog(activity);for(int i=0;i<fields.length();i++)if(fields.getJSONObject(i).getString("key").equals(key))return fields.getJSONObject(i).getString("label");throw new AssertionError("Missing setting "+key);}
     private View content(){try{java.lang.reflect.Field f=RhHome.class.getDeclaredField("content");f.setAccessible(true);return (View)f.get(home);}catch(Exception e){throw new AssertionError(e);}}
-    @Test public void automaticBitrateKeepsManualDraftAndDisablesTheActualEditor()throws Exception{
-        profile();String label=settingLabel("bitrateMbps"),autoLabel=settingLabel("bitrateAuto");EditText manual=edit(label);manual.setText("41");
-        CheckBox auto=null;for(View v:views(root))if(v instanceof CheckBox&&autoLabel.contentEquals(((CheckBox)v).getText()))auto=(CheckBox)v;assertNotNull(auto);auto.performClick();
-        assertTrue(home.state().getJSONObject("draft").getBoolean("bitrateAuto"));assertFalse(edit(label).isEnabled());assertEquals("41",edit(label).getText().toString());
-        for(String id:new String[]{"settings.input","settings.set","settings.step"})try{home.perform(id,RhActions.obj("key","bitrateMbps","value",id.equals("settings.input")?"13":13,"direction","up"));fail("Disabled manual editor accepted "+id);}catch(IllegalStateException expected){}
-        home.perform("settings.tab",RhActions.obj("tab","audio"));home.perform("settings.tab",RhActions.obj("tab","video"));assertFalse(edit(label).isEnabled());
-        home.perform("settings.cancel",RhActions.obj());assertFalse(RhProfile.load(activity,"host").bitrateAuto);
-        profile();edit(label).setText("unfinished");home.perform("settings.set",RhActions.obj("key","bitrateAuto","value",true));assertFalse(edit(label).isEnabled());
-        home.perform("settings.set",RhActions.obj("key","bitrateAuto","value",false));assertTrue(edit(label).isEnabled());assertEquals("unfinished",edit(label).getText().toString());
-        button("保存").performClick();assertEquals("bitrateMbps",home.state().getString("settingsErrorField"));home.perform("settings.set",RhActions.obj("key","bitrateAuto","value",true));button("保存").performClick();
-        assertTrue(RhProfile.load(activity,"host").bitrateAuto);assertEquals(25,RhProfile.load(activity,"host").bitrateMbps);
-        secondDevice();assertFalse(RhProfile.load(activity,"retired-second").bitrateAuto);
-        home.perform("device.settings.open",RhActions.obj("uuid","host"));assertTrue(home.state().getJSONObject("draft").getBoolean("bitrateAuto"));
+    @Test public void automaticRateHasNoManualControlsOrSilentOverrides()throws Exception{
+        profile();
+        org.json.JSONArray catalog=RhSettings.catalog(activity);
+        for(String key:new String[]{"bitrateAuto","bitrateMbps","remoteBitrateMbps"}){
+            for(int i=0;i<catalog.length();i++)assertNotEquals(key,catalog.getJSONObject(i).getString("key"));
+            for(String id:new String[]{"settings.input","settings.set","settings.step"}){
+                try{home.perform(id,RhActions.obj("key",key,"value","13","direction","up"));fail("unexpected manual override");}
+                catch(IllegalStateException expected){assertTrue(expected.getMessage().contains("自动"));}
+            }
+        }
+        home.perform("settings.cancel",RhActions.obj());
     }
     @Test public void partialNumericInputSurvivesTabsAndInvalidSavePreservesTheForm()throws Exception{
         profile();String before=RhShared.canonical(RhShared.read(activity));
@@ -65,22 +63,22 @@ public class RhFormFlowTest {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue("A retired validation callback took focus from the new page",primary.hasFocus());assertEquals("updates",home.state().getString("settingsTab"));assertTrue(home.state().isNull("draft"));
     }
     @Test public void backDecisionSupportsStayDiscardAndSaveThroughTheSameActions()throws Exception{
-        profile();home.perform("settings.input",RhActions.obj("key","bitrateMbps","value","37"));
+        profile();home.perform("settings.input",RhActions.obj("key","fps","value","37"));
         assertTrue(home.goBack());assertEquals("unsaved-device",home.state().getJSONObject("navigationPrompt").getString("kind"));
-        AlertDialog dialog=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue(home.state().isNull("navigationPrompt"));assertEquals("37",home.state().getJSONObject("settingsInputs").getString("bitrateMbps"));
-        home.perform("app.settings.tab",RhActions.obj("tab","about"));home.perform("navigation.resolve",RhActions.obj("choice","save"));assertEquals(37,RhProfile.load(activity,"host").bitrateMbps);assertEquals("about",home.state().getString("settingsTab"));
+        AlertDialog dialog=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue(home.state().isNull("navigationPrompt"));assertEquals("37",home.state().getJSONObject("settingsInputs").getString("fps"));
+        home.perform("app.settings.tab",RhActions.obj("tab","about"));home.perform("navigation.resolve",RhActions.obj("choice","save"));assertEquals(37,RhProfile.load(activity,"host").fps);assertEquals("about",home.state().getString("settingsTab"));
         profile();home.perform("settings.input",RhActions.obj("key","fps","value","24"));home.perform("devices.open",RhActions.obj());home.perform("navigation.resolve",RhActions.obj("choice","discard"));assertEquals("devices",home.state().getString("page"));assertEquals(30,RhProfile.load(activity,"host").fps);
     }
     private void secondDevice()throws Exception{ComputerDetails d=new ComputerDetails();d.uuid="retired-second";d.name="Claw";d.manualAddress=new ComputerDetails.AddressTuple("192.0.2.87",47989);home.update(d);}
     @Test public void aRetiredInputConnectionCannotEditAnotherDevicesDraft()throws Exception{
-        secondDevice();profile();EditText old=edit(settingLabel("bitrateMbps"));old.requestFocus();android.view.inputmethod.InputConnection connection=old.onCreateInputConnection(new android.view.inputmethod.EditorInfo());assertNotNull(connection);int original=RhProfile.load(activity,"host").bitrateMbps;
-        home.perform("device.settings.open",RhActions.obj("uuid","retired-second"));EditText current=edit(settingLabel("bitrateMbps"));current.setText("22");connection.setSelection(0,old.length());connection.commitText("64",1);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertEquals("An old IME changed the current device", "22",home.state().getJSONObject("settingsInputs").getString("bitrateMbps"));assertEquals("22",current.getText().toString());
-        android.view.inputmethod.InputConnection live=current.onCreateInputConnection(new android.view.inputmethod.EditorInfo());assertNotNull(live);live.setSelection(0,current.length());live.commitText("24",1);assertEquals("24",home.state().getJSONObject("settingsInputs").getString("bitrateMbps"));button("保存").performClick();assertEquals(24,RhProfile.load(activity,"retired-second").bitrateMbps);assertEquals(original,RhProfile.load(activity,"host").bitrateMbps);
+        secondDevice();profile();EditText old=edit(settingLabel("fps"));old.requestFocus();android.view.inputmethod.InputConnection connection=old.onCreateInputConnection(new android.view.inputmethod.EditorInfo());assertNotNull(connection);int original=RhProfile.load(activity,"host").fps;
+        home.perform("device.settings.open",RhActions.obj("uuid","retired-second"));EditText current=edit(settingLabel("fps"));current.setText("22");connection.setSelection(0,old.length());connection.commitText("64",1);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals("An old IME changed the current device", "22",home.state().getJSONObject("settingsInputs").getString("fps"));assertEquals("22",current.getText().toString());
+        android.view.inputmethod.InputConnection live=current.onCreateInputConnection(new android.view.inputmethod.EditorInfo());assertNotNull(live);live.setSelection(0,current.length());live.commitText("24",1);assertEquals("24",home.state().getJSONObject("settingsInputs").getString("fps"));button("保存").performClick();assertEquals(24,RhProfile.load(activity,"retired-second").fps);assertEquals(original,RhProfile.load(activity,"host").fps);
     }
     @Test public void aRetiredSaveButtonCannotSaveTheReplacementDevicesDraft()throws Exception{
-        secondDevice();profile();Button old=button("保存");home.perform("device.settings.open",RhActions.obj("uuid","retired-second"));edit(settingLabel("bitrateMbps")).setText("22");String saved=RhShared.canonical(RhShared.read(activity));old.performClick();
-        assertEquals("An old button saved the replacement device", "settings",home.state().getString("page"));assertEquals("retired-second",home.state().getString("selected"));assertTrue(home.state().getBoolean("settingsDirty"));assertEquals(saved,RhShared.canonical(RhShared.read(activity)));button("保存").performClick();assertEquals(22,RhProfile.load(activity,"retired-second").bitrateMbps);
+        secondDevice();profile();Button old=button("保存");home.perform("device.settings.open",RhActions.obj("uuid","retired-second"));edit(settingLabel("fps")).setText("22");String saved=RhShared.canonical(RhShared.read(activity));old.performClick();
+        assertEquals("An old button saved the replacement device", "settings",home.state().getString("page"));assertEquals("retired-second",home.state().getString("selected"));assertTrue(home.state().getBoolean("settingsDirty"));assertEquals(saved,RhShared.canonical(RhShared.read(activity)));button("保存").performClick();assertEquals(22,RhProfile.load(activity,"retired-second").fps);
     }
     @Test public void aRetiredRouteCallbackCannotChangeTheReplacementDevice()throws Exception{
         secondDevice();profile();home.perform("settings.tab",RhActions.obj("tab","network"));CheckBox old=(CheckBox)described("连接路径：局域网");home.perform("device.settings.open",RhActions.obj("uuid","retired-second"));String routes=home.state().getJSONObject("draft").getJSONArray("routeOrder").toString();old.performClick();assertEquals("Old checkbox changed a new route list",routes,home.state().getJSONObject("draft").getJSONArray("routeOrder").toString());
@@ -90,9 +88,9 @@ public class RhFormFlowTest {
         secondDevice();profile();Spinner spinner=(Spinner)described(settingLabel("codec"));AdapterView.OnItemSelectedListener callback=spinner.getOnItemSelectedListener();int other=(spinner.getSelectedItemPosition()+1)%spinner.getCount();home.perform("device.settings.open",RhActions.obj("uuid","retired-second"));String codec=home.state().getJSONObject("draft").getString("codec");callback.onItemSelected(spinner,null,other,other);assertEquals("Old selection changed a new codec",codec,home.state().getJSONObject("draft").getString("codec"));
     }
     @Test public void retiredSaveDecisionCannotConfirmADifferentNavigation()throws Exception{
-        profile();String saved=RhShared.canonical(RhShared.read(activity));home.perform("settings.input",RhActions.obj("key","bitrateMbps","value","37"));home.goBack();AlertDialog old=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();old.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        profile();String saved=RhShared.canonical(RhShared.read(activity));home.perform("settings.input",RhActions.obj("key","fps","value","37"));home.goBack();AlertDialog old=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();old.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         home.perform("app.settings.tab",RhActions.obj("tab","about"));AlertDialog current=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();assertNotSame(old,current);assertTrue(current.isShowing());old.getButton(AlertDialog.BUTTON_POSITIVE).performClick();old.cancel();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertTrue("Old save decision resolved the new prompt",current.isShowing());assertEquals("settings",home.state().getString("page"));assertEquals("37",home.state().getJSONObject("settingsInputs").getString("bitrateMbps"));assertEquals(saved,RhShared.canonical(RhShared.read(activity)));current.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals("about",home.state().getString("settingsTab"));assertEquals(saved,RhShared.canonical(RhShared.read(activity)));
+        assertTrue("Old save decision resolved the new prompt",current.isShowing());assertEquals("settings",home.state().getString("page"));assertEquals("37",home.state().getJSONObject("settingsInputs").getString("fps"));assertEquals(saved,RhShared.canonical(RhShared.read(activity)));current.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals("about",home.state().getString("settingsTab"));assertEquals(saved,RhShared.canonical(RhShared.read(activity)));
     }
     private void seedSavedSyncAccount()throws Exception{
         // Only an already-saved account is needed here; no crypto or network is exercised.
@@ -121,10 +119,10 @@ public class RhFormFlowTest {
         assertTrue("Old remove decision resolved the new prompt",current.isShowing());assertEquals("http://example.test/isolated-dav/",home.state().getJSONObject("sync").getString("url"));assertTrue(home.state().getJSONObject("sync").getBoolean("hasPassword"));current.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue(home.state().isNull("syncClearPrompt"));assertTrue(home.state().getJSONObject("sync").getBoolean("hasPassword"));
     }
     @Test public void editorsFromAReplacedHomeCannotChangeTheCurrentDraft()throws Exception{
-        profile();EditText retired=edit(settingLabel("bitrateMbps"));RhHome previous=home;
+        profile();EditText retired=edit(settingLabel("fps"));RhHome previous=home;
         try{
-            home=new RhHome(activity,new RhHome.Actions(){public void connect(ComputerDetails d){throw new AssertionError();}public void add(String a){}public void advanced(){}public void pair(ComputerDetails d,String pin){}public void cancelPair(){}public void refresh(){}});ComputerDetails d=new ComputerDetails();d.uuid="host";d.name="winserver";d.manualAddress=new ComputerDetails.AddressTuple("192.168.0.104",47989);home.update(d);root=((ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);profile();EditText current=edit(settingLabel("bitrateMbps"));current.setText("22");
-            retired.setText("64");assertEquals("Old editor reached the current draft","22",home.state().getJSONObject("settingsInputs").getString("bitrateMbps"));previous.dispose();retired.setText("66");assertEquals("22",home.state().getJSONObject("settingsInputs").getString("bitrateMbps"));current.setText("24");assertEquals("24",home.state().getJSONObject("settingsInputs").getString("bitrateMbps"));
+            home=new RhHome(activity,new RhHome.Actions(){public void connect(ComputerDetails d){throw new AssertionError();}public void add(String a){}public void advanced(){}public void pair(ComputerDetails d,String pin){}public void cancelPair(){}public void refresh(){}});ComputerDetails d=new ComputerDetails();d.uuid="host";d.name="winserver";d.manualAddress=new ComputerDetails.AddressTuple("192.168.0.104",47989);home.update(d);root=((ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);profile();EditText current=edit(settingLabel("fps"));current.setText("22");
+            retired.setText("64");assertEquals("Old editor reached the current draft","22",home.state().getJSONObject("settingsInputs").getString("fps"));previous.dispose();retired.setText("66");assertEquals("22",home.state().getJSONObject("settingsInputs").getString("fps"));current.setText("24");assertEquals("24",home.state().getJSONObject("settingsInputs").getString("fps"));
         }finally{previous.dispose();}
     }
     @Test public void untouchedSettingsCanSelectADeviceWithoutLeavingAHiddenDraft()throws Exception{

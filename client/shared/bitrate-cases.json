@@ -12,9 +12,12 @@
   {"name":"720p LAN","address":"192.168.0.104","width":1280,"height":720,"expected":12},
   {"name":"small window LAN","address":"192.168.0.104","width":640,"height":480,"expected":4},
   {"name":"small window relay","address":"127.77.0.2","route":"relay","width":640,"height":480,"expected":3},
-  {"name":"limit applies remote","address":"203.0.113.8","remoteCap":2,"expected":2},
-  {"name":"limit ignored LAN","address":"192.168.0.104","route":"lan","remoteCap":2,"expected":25},
-  {"name":"manual unchanged LAN","address":"192.168.0.104","auto":false,"manual":41,"expected":41},
-  {"name":"manual unchanged remote","address":"203.0.113.8","auto":false,"manual":41,"expected":41},
-  {"name":"manual explicit limit","address":"203.0.113.8","auto":false,"manual":41,"remoteCap":15,"expected":15}
+  {"name":"legacy value ignored 13","address":"203.0.113.8","remoteCap":2,"expected":6},
+  {"name":"legacy value ignored 14","address":"192.168.0.104","route":"lan","remoteCap":2,"expected":25},
+  {"name":"legacy value ignored 15","address":"192.168.0.104","auto":false,"manual":41,"expected":25},
+  {"name":"legacy value ignored 16","address":"203.0.113.8","auto":false,"manual":41,"expected":6},
+  {"name":"legacy value ignored 17","address":"203.0.113.8","auto":false,"manual":41,"remoteCap":15,"expected":6},
+  {"name":"Retina LAN","address":"192.168.1.2","route":"lan","width":2880,"height":1864,"fps":60,"manual":2,"auto":false,"expected":60},
+  {"name":"1080p60 LAN","address":"192.168.1.2","fps":60,"expected":50},
+  {"name":"4K relay","address":"127.77.0.2","route":"relay","fps":60,"width":3840,"height":2160,"manual":99,"auto":false,"expected":3}
 ]

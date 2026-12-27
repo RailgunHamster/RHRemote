@@ -1112,7 +1112,7 @@ export component MainWindow inherits Window {
                                         Rectangle {width:1px;background:Palette.line;}
                                         DetailField {label:"帧率";value:root.fps+" FPS";}
                                         Rectangle {width:1px;background:Palette.line;}
-                                        DetailField {label:"码率";value:root.bitrate-auto ? "自动（连接时）" : root.bitrate+" Mbps";}
+                                        DetailField {label:"码率";value:"自动";}
                                     }
                                 }
                                 HorizontalLayout {Text {text:"设备信息";font-size:14px;font-weight:600;color:Palette.ink;vertical-alignment:center;}Rectangle{horizontal-stretch:1;}ActionButton{text:"编辑资料";action-id:"device.info.open";argument:root.selected-uuid;}}
