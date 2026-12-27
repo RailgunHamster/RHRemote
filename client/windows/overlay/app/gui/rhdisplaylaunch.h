@@ -66,14 +66,31 @@ inline bool desktopSize(bool manual,int screenWidth,int screenHeight,int& width,
     height=h;
     return true;
 }
+// Legacy Windows hosts can report a forced output as available even with
+// an empty monitorDevicePath. An omitted id on an older protocol is distinct
+// from a host explicitly telling us that there is no monitor.
+inline bool missingMonitor(const QJsonObject& selected) {
+    if(x11(selected["gdi"].toString()))return false;
+    const auto id=selected.value("id");
+    return selected["available"]==false || id.isNull() ||
+           (id.isString() && id.toString().trimmed().isEmpty());
+}
 template<class Send>
 inline QJsonObject prepareDesktop(QJsonObject body,Send send) {
     auto reply=send(body);
-    if(body["mode"]=="physical" || !reply["ok"].toBool())return reply;
+    if(!reply["ok"].toBool())return reply;
+    const auto missing=[&](){
+        return missingMonitor(reply["result"].toObject()["selected"].toObject());
+    };
+    const bool noMonitor=missing();
+    if(body["mode"]=="physical"){
+        if(noMonitor)return {{"ok",false},{"sizeError",true},{"error",QStringLiteral("主机所选显示器不可用，请刷新列表或选择虚拟屏")}};
+        return reply;
+    }
     const auto matches=[&](){
         const auto selected=reply["result"].toObject()["selected"].toObject();
         if(x11(selected["gdi"].toString()))return true;
-        return selected["width"]==body["width"] && selected["height"]==body["height"] &&
+        return !missingMonitor(selected) && selected["width"]==body["width"] && selected["height"]==body["height"] &&
                (body["mode"]!="virtual" || selected["virtual"].toBool());
     };
     // Older hosts may return a mismatched physical fallback in auto mode.
@@ -85,6 +102,12 @@ inline QJsonObject prepareDesktop(QJsonObject body,Send send) {
     }
     if(!reply["ok"].toBool() || !matches()){
         const auto error=reply["error"].toString();
+        if(noMonitor || missing()){
+            auto message=QStringLiteral("主机没有可用的显示器，无法建立 %1 × %2 虚拟屏。请检查主机的虚拟显示驱动或连接显示器。")
+                .arg(body["width"].toInt()).arg(body["height"].toInt());
+            if(!error.isEmpty())message+=" "+error;
+            return {{"ok",false},{"sizeError",true},{"error",message}};
+        }
         return {{"ok",false},{"sizeError",true},{"error",error.isEmpty()
           ?QStringLiteral("主机无法提供 %1 × %2 的匹配屏幕").arg(body["width"].toInt()).arg(body["height"].toInt()):error}};
     }

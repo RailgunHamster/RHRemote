@@ -80,4 +80,40 @@ int main(int argc,char** argv){
     auto virtualMonitor=RhDisplayLaunch::preparation("virtual",{},1920,1080);
     auto refused=RhDisplayLaunch::prepareDesktop(virtualMonitor,[&](const QJsonObject&){return answer(1920,1080,false);});
     require(!refused["ok"].toBool() && refused["sizeError"].toBool());
+
+    // A legacy Windows host can advertise an attached DXGI output without
+    // a monitor device path. Matching dimensions do not make it capturable.
+    auto forced=RhDisplayLaunch::preparation("auto",{},1024,768);
+    auto display=[](QJsonValue id,bool virt,bool available){
+        QJsonObject selected{{"width",1024},{"height",768},{"virtual",virt},{"available",available},
+                             {"id",id},{"gdi","\\\\.\\DISPLAY1"},{"captureIndex",1}};
+        return QJsonObject{{"ok",true},{"result",QJsonObject{{"selected",selected}}}};
+    };
+    for(const auto& candidate:{display("",false,true),display("  ",false,true),display(QJsonValue::Null,false,true),display("gone",false,false)}){
+        requests=0;
+        const auto fallback=RhDisplayLaunch::prepareDesktop(forced,[&](const QJsonObject& body){
+            require(body["width"]==1024 && body["height"]==768);
+            if(++requests==1){require(body["mode"]=="auto");return candidate;}
+            require(body["mode"]=="virtual" && !body.contains("displayId"));
+            return display("owned",true,true);
+        });
+        require(requests==2 && fallback==display("owned",true,true));
+        requests=0;
+        const auto unavailable=RhDisplayLaunch::prepareDesktop(explicitMonitor,[&](const QJsonObject&){++requests;return candidate;});
+        require(requests==1 && !unavailable["ok"].toBool() && unavailable["sizeError"].toBool());
+    }
+    for(bool rejected:{true,false}){
+        requests=0;
+        const auto result=RhDisplayLaunch::prepareDesktop(forced,[&](const QJsonObject&){
+            if(++requests==1)return display("",false,true);
+            return rejected?QJsonObject{{"ok",false},{"error","driver missing"}}:display("",true,true);
+        });
+        require(requests==2 && result["ok"]==false && result["sizeError"]==true);
+        require(result["error"].toString().contains("1024") && result["error"].toString().contains("768"));
+        if(rejected)require(result["error"].toString().contains("driver missing"));
+    }
+    requests=0;
+    const auto present=RhDisplayLaunch::prepareDesktop(forced,[&](const QJsonObject&){++requests;return display("monitor",false,true);});
+    require(requests==1 && present==display("monitor",false,true));
+    require(!RhDisplayLaunch::missingMonitor({{"gdi","rhrx11:desktop"},{"id",""}}));
 }
