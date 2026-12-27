@@ -38,6 +38,74 @@ def case_and_frames():
 
 class MediaWindowAnalysisTest(unittest.TestCase):
     @staticmethod
+    def full_scene_data():
+        rows = [fixtures.header()]
+        events = []
+        # Four seconds of 60 Hz input, 50 Hz rendering. Host UTC, host
+        # monotonic and client clocks have deliberately unrelated origins.
+        start = rows[0]["unix_origin_us"] + 10_000
+        lines = [["begin", str(start), "3840", "2160", "960", "540"]]
+        for tick in range(240):
+            t = start + tick * 1_000_000 // 60
+            lines.append(list(map(str, (tick, t, t + 5, t + 10))))
+        lines.append(["end", str(start + 4_000_000)])
+        case = dict(motionMark={"head": ",".join(lines[0])}, verifiedDimensions="3840x2160",
+                    motionStartUs=50_000_000, motionSplitUs=52_000_000, motionEndUs=54_000_000)
+        for i in range(203):
+            delta = i * 20_000
+            for row in fixtures.fixture()[1:-1]:
+                rows.append(dict(row, at_us=row["at_us"] + delta, source=i + 1,
+                                 frame=i + 1 if row["frame"] > 0 else -1,
+                                 packet=i + 1 if row["packet"] else 0,
+                                 capture_ready_us=delta + 1000, source_present_us=delta + 500))
+            for event, offset in (("frame_assembled", 5000), ("render_return", 6000)):
+                events.append(dict(frame=i + 1, event=event, ts_us=delta + offset + 77_000_000))
+        rows.append(dict(fixtures.footer(), at_us=4_060_000))
+        return case, lines, events, rows
+
+    def test_full_scene_aligns_independent_clocks_without_a_client_start_marker(self):
+        case, lines, events, rows = self.full_scene_data()
+        result = analysis.full_scene(case, lines, events, rows, 30, 200)
+        self.assertTrue(result["passed"], result)
+        self.assertEqual(result["producer_duration_us"], 4_000_000)
+        for phase in ("scroll", "move"):
+            self.assertEqual(result["source_phases"][phase]["distinct_sources"], 100)
+            self.assertEqual(result["action_phases"][phase]["distinct_sources"], 120)
+        for event in events:
+            event["ts_us"] += 9_000_000_000
+        self.assertEqual(result, analysis.full_scene(case, lines, events, rows, 30, 200))
+
+    def test_full_scene_rejects_a_stalled_edge_outside_the_trimmed_measurement(self):
+        for first in (2, 187):
+            case, lines, events, rows = self.full_scene_data()
+            events = [r for r in events if r["event"] != "render_return" or not first <= r["frame"] < first + 13]
+            result = analysis.full_scene(case, lines, events, rows, 30, 200)
+            self.assertFalse(result["passed"])
+            self.assertGreater(result["source_gap_ms"], 200)
+            self.assertGreater(result["client"]["longest_gap_ms"], 200)
+
+    def test_full_scene_requires_both_edges_and_an_unambiguous_workload(self):
+        case, lines, events, rows = self.full_scene_data()
+        for bad in (lines[:-1], lines[:80] + lines[-1:], lines[:5] + lines[4:], lines[::-1]):
+            with self.assertRaises(ValueError):
+                analysis.full_scene(case, bad, events, rows, 30, 200)
+        for change in (dict(verifiedDimensions="1920x1080"), dict(motionMark={"head": "another run"})):
+            with self.assertRaises(ValueError):
+                analysis.full_scene(dict(case, **change), lines, events, rows, 30, 200)
+        with self.assertRaises(ValueError):
+            analysis.full_scene(case, lines, events[:-4], rows, 30, 200)
+        with self.assertRaises(ValueError):
+            analysis.full_scene(case, lines, events[2:], rows, 30, 200)
+
+    def test_full_scene_rejects_an_idle_source_even_when_rendering_is_fast(self):
+        case, lines, events, rows = self.full_scene_data()
+        del lines[11:32]
+        result = analysis.full_scene(case, lines, events, rows, 30, 200)
+        self.assertTrue(result["client"]["passed"])
+        self.assertFalse(result["passed"])
+        self.assertGreater(result["action_gap_ms"], 200)
+
+    @staticmethod
     def desktop_data():
         case = dict(measurementStartUs=0, measurementEndUs=2_000_000,
                     motionStartUs=0, motionSplitUs=1_000_000, motionEndUs=2_000_000)

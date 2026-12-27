@@ -6,6 +6,7 @@ and the unambiguous host submissions spanning those numbers in the same session.
 """
 import argparse
 import collections
+import csv
 import importlib.util
 import json
 import math
@@ -144,6 +145,15 @@ def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
             seen.add(source)
             if t >= lo:
                 changes.append(t)
+    phases, gap = phase_progress(changes, lo, split, hi, min_fps, max_gap_ms)
+    return {"passed": valid and len(generations) == 1 and gap <= max_gap_ms and all(p["passed"] for p in phases.values()),
+            "valid_metadata": valid, "encoder_generations": len(generations), "phases": phases,
+            "transmitting_generations": len(transmitted),
+            "longest_gap_ms": gap, "min_fps": min_fps, "max_gap_ms": max_gap_ms}
+
+
+def phase_progress(changes, lo, split, hi, min_fps, max_gap_ms):
+    """Score a sorted list on one clock, including both ends and the phase transition."""
     phases = {}
     for name, left, right in (("scroll", lo, split), ("move", split, hi)):
         stamps = [t for t in changes if left <= t < right]
@@ -158,10 +168,79 @@ def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
     # Also check the transition, since splitting a freeze could hide it.
     edges = [lo, *changes, hi]
     gap = max(b - a for a, b in zip(edges, edges[1:])) / 1000
-    return {"passed": valid and len(generations) == 1 and gap <= max_gap_ms and all(p["passed"] for p in phases.values()),
-            "valid_metadata": valid, "encoder_generations": len(generations), "phases": phases,
-            "transmitting_generations": len(transmitted),
-            "longest_gap_ms": gap, "min_fps": min_fps, "max_gap_ms": max_gap_ms}
+    return phases, gap
+
+
+def scene_bounds(lines, case, header):
+    """Read the 60 Hz test window's action log. Its UTC timestamps belong to the producer."""
+    if len(lines) < 4 or len(lines[0]) != 6 or lines[0][0] != "begin" or lines[-1][:1] != ["end"] or len(lines[-1]) != 2:
+        raise ValueError("Missing motion scene start or end")
+    if case.get("motionMark", {}).get("head") != ",".join(lines[0]):
+        raise ValueError("Motion marker belongs to another run")
+    start, width, height, window_width, window_height = map(int, lines[0][1:])
+    end = int(lines[-1][1])
+    span = case["motionEndUs"] - case["motionStartUs"]
+    if (span < 2_000_000 or span % 1_000_000 or abs(end - start - span) > 200_000
+            or case["motionSplitUs"] - case["motionStartUs"] != span // 2):
+        raise ValueError("Incomplete or inconsistent scene duration")
+    if case["verifiedDimensions"] != f"{width}x{height}" or (window_width, window_height) != (960, 540):
+        raise ValueError("Unexpected scene geometry")
+    previous, last = -1, start
+    actions = []
+    for row in lines[1:-1]:
+        tick, issued, ready, finished = map(int, row)
+        if not (previous < tick and last <= issued <= ready <= finished <= end):
+            raise ValueError("Invalid motion action order")
+        previous, last = tick, finished
+        actions.append((tick, issued))
+    # Measure the transition at the first actual move, not when a marker file
+    # reached the client. Keep skipped ticks and long calls inside the interval.
+    split = next((issued for tick, issued in actions if tick * 1_000_000 >= span * 30), None)
+    if split is None or split - start < 1_000_000 or end - split < 1_000_000:
+        raise ValueError("Missing scroll or drag interval")
+    origin = header["steady_origin_us"] - header["unix_origin_us"]
+    return (start + origin, split + origin, end + origin), [issued + origin for _, issued in actions]
+
+
+def full_scene(case, lines, events, rows, min_fps, max_gap_ms, parse_issues=None):
+    """Verify the untrimmed actions and rendered sources without subtracting different PCs' clocks."""
+    (lo, split, hi), actions = scene_bounds(lines, case, rows[0])
+    rendered = {}
+    for event in events:
+        if event["event"] == "render_return":
+            n = event["frame"]
+            rendered[n] = min(rendered.get(n, event["ts_us"]), event["ts_us"])
+    sends = [r for r in rows if r["event"] == "send_end" and r["frame"] in rendered]
+    # Bracket the complete motion by matching real wire frame numbers. A late
+    # startup notification or an early recording stop must never shorten it.
+    before = max((r for r in sends if r["at_us"] <= lo), key=lambda r: r["at_us"], default=None)
+    middle = min((r for r in sends if r["at_us"] >= split), key=lambda r: r["at_us"], default=None)
+    after = min((r for r in sends if r["at_us"] >= hi), key=lambda r: r["at_us"], default=None)
+    if not before or not middle or not after:
+        raise ValueError("Rendered frames do not bracket the entire host scene")
+    left, transition, right = (rendered[r["frame"]] for r in (before, middle, after))
+    if not left < transition < right:
+        raise ValueError("Ambiguous client render boundaries")
+    bounds = dict(case, measurementStartUs=left, measurementEndUs=right, motionStartUs=left,
+                  motionSplitUs=transition, motionEndUs=right)
+    measured = analyze(bounds, events, rows, parse_issues)
+    client_progress = desktop_motion(bounds, measured, events, rows, min_fps, max_gap_ms)
+    # Count each producer callback only if a copy reached render return. A
+    # priming frame never qualifies, and re-encoding cannot generate a source.
+    delivered = {r["source"] for r in sends if r.get("metadata_known") and r.get("source")
+                 and left <= rendered[r["frame"]] <= right}
+    captures = {r["source"]: r["capture_ready_us"] for r in rows
+                if r["event"] == "capture_ready" and r["source"] in delivered}
+    timings = sorted(t for t in captures.values() if lo <= t < hi)
+    source_phases, source_gap = phase_progress(timings, lo, split, hi, min_fps, max_gap_ms)
+    action_phases, action_gap = phase_progress(actions, lo, split, hi, min_fps, max_gap_ms)
+    passed = (measured["whole_host_trace_complete"] and client_progress["passed"]
+              and source_gap <= max_gap_ms and action_gap <= max_gap_ms
+              and all(p["passed"] for phases in (source_phases, action_phases) for p in phases.values()))
+    return {"passed": passed, "producer_duration_us": hi - lo, "client_duration_us": right - left,
+            "source_phases": source_phases, "source_gap_ms": source_gap, "client": client_progress,
+            "action_phases": action_phases, "action_gap_ms": action_gap,
+            "whole_host_trace_complete": measured["whole_host_trace_complete"]}
 
 
 def analyze(case, events, host_rows, parse_issues=None):
@@ -294,12 +373,16 @@ def main():
     parser.add_argument("case", type=Path)
     parser.add_argument("--host", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--desktop-scene", type=Path,
+                        help="Also require the complete host motion CSV and matching rendered frame boundaries.")
     parser.add_argument("--max-source-gap-ms", type=float,
                         help="For continuous motion only. Fail if rendered capture IDs stall beyond this limit or evidence is insufficient.")
     parser.add_argument("--min-desktop-fps", type=float,
                         help="Require both the phase average and every full rolling second to meet the minimum. "
                              "Each phase needs at least one second, motionStartUs, motionSplitUs, motionEndUs and --max-source-gap-ms.")
     args = parser.parse_args()
+    if args.desktop_scene and args.min_desktop_fps is None:
+        parser.error("--desktop-scene requires --min-desktop-fps and --max-source-gap-ms")
     if args.min_desktop_fps is not None and args.max_source_gap_ms is None:
         parser.error("--min-desktop-fps requires --max-source-gap-ms")
     case = json.loads(args.case.read_text(encoding="utf-8-sig"))
@@ -331,6 +414,11 @@ def main():
         result["motion_check"] = motion_check(result, args.max_source_gap_ms)
         if args.min_desktop_fps is not None:
             result["desktop_motion"] = desktop_motion(case, result, events, rows, args.min_desktop_fps, args.max_source_gap_ms)
+            if args.desktop_scene:
+                host.no_symlink(args.desktop_scene.absolute())
+                with args.desktop_scene.open(encoding="utf-8-sig", newline="") as stream:
+                    result["full_scene"] = full_scene(case, list(csv.reader(stream)), events, rows,
+                                                     args.min_desktop_fps, args.max_source_gap_ms, parse_issues)
     result["host_input"] = identity
     result["case_file"] = str(args.case.resolve())
     destination = args.output or args.case.with_suffix(".window.json")
@@ -341,9 +429,10 @@ def main():
                       "client_render": result["client_cadence"]["render_return"],
                       "client_source_progress": result["client_source_progress"],
                       "motion_check": result.get("motion_check"),
+                      "full_scene": result.get("full_scene"),
                       "host_send": result["host_sender_cadence"]["send_return"],
                       "host_udp_payload_mbps": result["host_udp_payload_mbps"]}, indent=2))
-    if any(not result[key]["passed"] for key in ("motion_check", "desktop_motion") if key in result):
+    if any(not result[key]["passed"] for key in ("motion_check", "desktop_motion", "full_scene") if key in result):
         raise SystemExit(2)
 
 
