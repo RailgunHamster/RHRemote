@@ -54,6 +54,42 @@ namespace {
     check(clock.next(wrap + 1s) == 90000);
   }
 
+  /** @brief Simulate a driver that opens normally but never delivers an initial desktop. */
+  void verify_missing_first_texture() {
+    const auto start = first_presentation_probe::clock::time_point {};
+    first_presentation_probe waiting;
+    check(!waiting.due(false, false));
+    waiting.observed(DXGI_ERROR_WAIT_TIMEOUT, false, start);
+    check(!waiting.due(false, false));
+    waiting.observed(S_OK, false, start + 799ms);
+    check(!waiting.due(false, false));
+    waiting.observed(S_OK, false, start + 800ms);
+    check(!waiting.due(false, true));
+    check(!waiting.due(true, false));
+    check(waiting.due(false, false));
+    waiting.observed(S_OK, true, start + 801ms);
+    check(!waiting.due(false, false));
+    waiting.observed(DXGI_ERROR_WAIT_TIMEOUT, false, start + 5s);
+    waiting.observed(S_OK, true, start + 5800ms);
+    check(!waiting.due(false, false));
+    for (int i = 0; i < 160; ++i) {
+      waiting.observed(DXGI_ERROR_WAIT_TIMEOUT, false, start + 10s + i * 100ms);
+      check(waiting.due(false, false) == (i >= 8));
+    }
+    waiting.observed(DXGI_ERROR_ACCESS_LOST, false, start + 26s);
+    check(!waiting.due(false, false));
+    waiting.observed(DXGI_ERROR_WAIT_TIMEOUT, false, start + 30s);
+    check(!waiting.due(false, false));
+    constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
+    check(valid_monitor_frame(1, bgra, 3840, 2160, 3840, 2160));
+    check(!valid_monitor_frame(0, bgra, 3840, 2160, 3840, 2160));
+    check(!valid_monitor_frame(1, DXGI_FORMAT_UNKNOWN, 3840, 2160, 3840, 2160));
+    check(!valid_monitor_frame(1, DXGI_FORMAT_R16G16B16A16_FLOAT, 3840, 2160, 3840, 2160));
+    check(!valid_monitor_frame(1, bgra, 2560, 2160, 3840, 2160));
+    check(!valid_monitor_frame(1, bgra, 3840, 1440, 3840, 2160));
+    check(!valid_monitor_frame(1, bgra, 0, 0, 0, 0));
+  }
+
   /** @brief A mode change, different output, or failure to present must reach full capture initialization. */
   void verify_reopen() {
     DXGI_OUTPUT_DESC original {};
@@ -281,6 +317,7 @@ namespace {
 int main() {
   verify_capture_clock();
   verify_wire_clock();
+  verify_missing_first_texture();
   verify_reopen();
   verify_raster_retry();
   verify_raster();
@@ -304,6 +341,10 @@ TEST(RhRemoteDuplicationRecovery, DetectOnlyChangesInsideTheSelectedRectangle) {
 
 TEST(RhRemoteDuplicationRecovery, ReopenSameOutputAndWaitForPresentation) {
   verify_reopen();
+}
+
+TEST(RhRemoteDuplicationRecovery, DetectMissingFirstTextureWithoutAccessLoss) {
+  verify_missing_first_texture();
 }
   #endif
 #endif

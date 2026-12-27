@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <dxgi1_5.h>
+#include <optional>
 #include <windows.h>
 
 namespace platf::dxgi::recovery {
@@ -62,6 +63,44 @@ namespace platf::dxgi::recovery {
     return automatic && !window && format == DXGI_FORMAT_B8G8R8A8_UNORM &&
            (rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED);
   }
+
+  /** @brief Require a timed SDR texture of the original size before replacing desktop duplication. */
+  inline bool valid_monitor_frame(UINT64 timestamp, DXGI_FORMAT format, UINT width, UINT height, int expected_width, int expected_height) {
+    return timestamp && format == DXGI_FORMAT_B8G8R8A8_UNORM && expected_width > 0 && expected_height > 0 &&
+           width == static_cast<UINT>(expected_width) && height == static_cast<UINT>(expected_height);
+  }
+
+  /** @brief Detect a new duplication that opens successfully but never presents a desktop. */
+  class first_presentation_probe {
+  public:
+    using clock = std::chrono::steady_clock;  ///< Monotonic time spent waiting for a desktop texture.
+
+    /**
+     * @brief Count only consecutive timeouts and cursor-only frames before the first texture.
+     * @param result Result of the actual acquisition, excluding setup and scheduling delays.
+     * @param presented Whether the acquisition supplied a desktop presentation timestamp.
+     * @param now Time when the acquisition returned.
+     */
+    void observed(HRESULT result, bool presented, clock::time_point now) {
+      if (presented || (result != S_OK && result != DXGI_ERROR_WAIT_TIMEOUT)) {
+        first_miss.reset();
+        missing = false;
+      } else if (!first_miss) {
+        first_miss = now;
+      } else {
+        missing = now - *first_miss >= std::chrono::milliseconds(800);
+      }
+    }
+
+    /** @brief Never interrupt a held pointer frame or an in-progress interface recovery. */
+    bool due(bool recovering, bool held) const {
+      return missing && !recovering && !held;
+    }
+
+  private:
+    std::optional<clock::time_point> first_miss;  ///< First unsuccessful poll of this interface.
+    bool missing {};  ///< A second acquisition confirmed the wait crossed the deadline.
+  };
 
   /** @brief Do not launch a replacement worker until a reopened interface has actually been polled. */
   class monitor_probe {

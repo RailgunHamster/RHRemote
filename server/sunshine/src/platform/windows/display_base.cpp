@@ -106,8 +106,10 @@ namespace platf::dxgi {
     dup->GetDesc(&dup_desc);
     original_mode = dup_desc;
     DXGI_ADAPTER_DESC adapter_desc {};
-    startup_compatible = sdr_vram && default_desktop &&
-                         recovery::startup_compatible(original_mode, owner->width_before_rotation, owner->height_before_rotation) &&
+    const bool compatible = sdr_vram && default_desktop &&
+                            recovery::startup_compatible(original_mode, owner->width_before_rotation, owner->height_before_rotation);
+    probe_initial = compatible && config::video.capture.empty();
+    startup_compatible = compatible &&
                          SUCCEEDED(owner->adapter->GetDesc(&adapter_desc)) &&
                          recovery::share_gpu(adapter_desc.VendorId, adapter_desc.DeviceId);
 
@@ -184,6 +186,7 @@ namespace platf::dxgi {
       reopened_before_first = true;
       BOOST_LOG(info) << "Capture recovery: restored SDR duplication before the first texture";
     }
+    initial_probe = {};
     probe.reopened();
     opened_at = std::chrono::steady_clock::now();
     BOOST_LOG(info) << "Capture recovery: same output reopened in "
@@ -219,6 +222,10 @@ namespace platf::dxgi {
       timeout = recovery::monitor_probe::limit(timeout);
     }
     auto status = dup->AcquireNextFrame(timeout.count(), &frame_info, res_p);
+
+    if (probe_initial && !recovering_since && owner->capture_format == DXGI_FORMAT_UNKNOWN) {
+      initial_probe.observed(status, status == S_OK && frame_info.LastPresentTime.QuadPart != 0, std::chrono::steady_clock::now());
+    }
 
     if (recovering_since && (status == S_OK || status == DXGI_ERROR_WAIT_TIMEOUT)) {
       if (status == S_OK) {

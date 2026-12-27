@@ -1356,21 +1356,29 @@ namespace platf::dxgi {
   }
 
   capture_e display_ddup_vram_t::try_monitor_recovery() {
-    const auto monitor = dup.reopened_monitor();
+    const auto monitor = dup.verified_monitor();
     if (!monitor) {
       return capture_e::reinit;
     }
     tried_monitor = true;
+    const bool starting = capture_format == DXGI_FORMAT_UNKNOWN;
+    const auto format = starting ? DXGI_FORMAT_B8G8R8A8_UNORM : capture_format;
     DXGI_ADAPTER_DESC desc {};
-    if (!recovery::compatible_monitor(config::video.capture.empty(), !!window_target, capture_format, display_rotation) || !capture_context::is_system_process() || FAILED(adapter->GetDesc(&desc)) || !recovery::share_gpu(desc.VendorId, desc.DeviceId)) {
+    if (!recovery::compatible_monitor(config::video.capture.empty(), !!window_target, format, display_rotation) ||
+        !capture_context::is_system_process() || (starting && is_hdr()) ||
+        (!starting && (FAILED(adapter->GetDesc(&desc)) || !recovery::share_gpu(desc.VendorId, desc.DeviceId)))) {
       return capture_e::ok;
     }
+    if (starting) {
+      BOOST_LOG(warning) << "Capture recovery: no initial DXGI desktop presentation, checking WGC on the same monitor";
+    }
     monitor_launch = std::chrono::steady_clock::now();
-    auto replacement = platf::window_capture::broker_t::start_monitor(device.get(), *monitor, capture_format, client_frame_rate);
-    if (!replacement) {
+    auto replacement = platf::window_capture::broker_t::start_monitor(device.get(), *monitor, format, client_frame_rate);
+    if (!replacement || replacement->size() != std::make_pair(width_before_rotation, height_before_rotation)) {
+      replacement.reset();
       return dup.resume_after_monitor(monitor_launch) ? capture_e::ok : capture_e::reinit;
     }
-    if (!dup.reopened_monitor() || replacement->size() != std::make_pair(width_before_rotation, height_before_rotation)) {
+    if (!dup.verified_monitor()) {
       return capture_e::reinit;
     }
     window_broker = std::move(replacement);
@@ -1389,15 +1397,28 @@ namespace platf::dxgi {
       texture2d_t source;
       uint64_t timestamp {};
       window_broker->profile(rh_capture_work_enabled);
-      if (window_broker->cursor(cursor_visible)) {
-        return capture_e::reinit;
+      auto result = window_broker->cursor(cursor_visible) ? capture_e::error : window_broker->next(timeout, &source, timestamp);
+      if (monitor_started && result == capture_e::ok) {
+        // A handshake alone cannot establish the format. Reject an unusable
+        // worker frame without cycling the encoder on a still-valid output.
+        D3D11_TEXTURE2D_DESC desc {};
+        if (source) {
+          source->GetDesc(&desc);
+        }
+        if (!dup.verified_monitor()) {
+          return capture_e::reinit;
+        }
+        if (!recovery::valid_monitor_frame(timestamp, desc.Format, desc.Width, desc.Height, width_before_rotation, height_before_rotation)) {
+          result = capture_e::error;
+        } else {
+          capture_format = desc.Format;
+        }
       }
-      const auto result = window_broker->next(timeout, &source, timestamp);
       if (result != capture_e::ok) {
         if (result == capture_e::timeout && (!monitor_started || std::chrono::steady_clock::now() - *monitor_started < 1250ms)) {
           return result;
         }
-        if (result == capture_e::timeout && monitor_started) {
+        if (monitor_started && (result == capture_e::timeout || result == capture_e::error)) {
           // Shutdown can block too. Revalidate the original output *after* retiring
           // the worker and preserve the elapsed DXGI time and reopen count.
           window_broker.reset();

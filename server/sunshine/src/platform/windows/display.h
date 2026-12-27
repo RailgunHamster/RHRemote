@@ -645,24 +645,25 @@ namespace platf::dxgi {
     /** @brief Prove that an SDR raster sample still refers to the original normal desktop and output. */
     bool raster_bounds(RECT &bounds) const;
 
-    /** @brief A slow reopen alone is never a reason to start a second capture process. */
+    /** @brief Require confirmed missed presentations on either a new or a reopened interface. */
     bool monitor_due() const {
-      return probe.due(recovering_since.has_value(), has_frame);
+      return initial_probe.due(recovering_since.has_value(), has_frame) ||
+             probe.due(recovering_since.has_value(), has_frame);
     }
 
     /** @brief Resume the same duplication budget after retiring a worker with no first frame. */
     bool resume_after_monitor(std::chrono::steady_clock::time_point start) {
-      if (!reopened_monitor()) {
+      if (!verified_monitor()) {
         return false;
       }
       probe.returned(start, std::chrono::steady_clock::now());
       return true;
     }
 
-    /** @brief Return only a successfully reopened and still identical interactive output. */
-    const DXGI_OUTPUT_DESC *reopened_monitor() const {
+    /** @brief Return only a stalled, still identical interactive output. */
+    const DXGI_OUTPUT_DESC *verified_monitor() const {
       RECT bounds {};
-      return recovering_since && dup && !has_frame && raster_bounds(bounds) &&
+      return monitor_due() && dup && raster_bounds(bounds) &&
                  SUCCEEDED(owner->device->GetDeviceRemovedReason()) ?
                &original_output :
                nullptr;
@@ -677,7 +678,9 @@ namespace platf::dxgi {
     std::optional<std::chrono::steady_clock::time_point> last_loss;  ///< Distinguish transient and recurring interface loss.
     DXGI_OUTDUPL_DESC original_mode {};  ///< Capture mode of the original healthy interface.
     bool default_desktop {};  ///< Original duplication was created on the normal interactive desktop.
-    bool startup_compatible {};  ///< Original duplication matches a supported, unrotated SDR hardware stream.
+    bool probe_initial {};  ///< Automatic unrotated SDR desktop with a matching hardware encoder surface.
+    bool startup_compatible {};  ///< Adapter also supports reopening a lost interface before its first texture.
+    recovery::first_presentation_probe initial_probe;  ///< Detect a silently idle duplication before the first texture.
     std::optional<std::chrono::steady_clock::time_point> recovering_since;  ///< Start of the bounded batch of reopen attempts.
     std::chrono::steady_clock::time_point opened_at {};  ///< Start of the first-presentation wait for this interface.
     unsigned reopen_count {};  ///< Successful reopens without an intervening desktop presentation.
@@ -783,7 +786,7 @@ namespace platf::dxgi {
     bool tried_monitor {};  ///< At most one worker launch per live duplication session.
     std::chrono::steady_clock::time_point monitor_launch {};  ///< Start of the one allowed worker attempt.
     std::optional<std::chrono::steady_clock::time_point> monitor_started;  ///< Bound the initial wait for real pixels.
-    /** @brief On the affected adapter try a same-monitor replacement without resetting the encoder. */
+    /** @brief Try a same-monitor replacement without resetting the encoder. */
     capture_e try_monitor_recovery();
   };
 
