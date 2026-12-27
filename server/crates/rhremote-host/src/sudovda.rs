@@ -25,7 +25,6 @@ use windows::{
             SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
         },
         Foundation::{CloseHandle, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LUID},
-        Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1},
         Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
         System::{
             IO::DeviceIoControl,
@@ -538,27 +537,20 @@ fn get_watchdog_timeout(handle: &DeviceHandle) -> Result<u32, String> {
     Ok(out.timeout)
 }
 
+mod render_adapter;
+
 fn select_hardware_render_adapter(handle: &DeviceHandle) {
-    unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
-            return;
-        };
-        let mut idx = 0u32;
-        while let Ok(adapter) = factory.EnumAdapters1(idx) {
-            idx += 1;
-            let Ok(desc): Result<DXGI_ADAPTER_DESC1, _> = adapter.GetDesc1() else {
-                continue;
-            };
-            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
-                continue;
-            }
-            let params = VirtualDisplaySetRenderAdapterParams {
-                adapter_luid: desc.AdapterLuid,
-            };
-            if ioctl_call::<_, ()>(handle, IOCTL_SET_RENDER_ADAPTER, Some(&params), None).is_ok() {
-                break;
-            }
-        }
+    let accepted = render_adapter::request_preference(|adapter_luid| {
+        let params = VirtualDisplaySetRenderAdapterParams { adapter_luid };
+        ioctl_call::<_, ()>(handle, IOCTL_SET_RENDER_ADAPTER, Some(&params), None).is_ok()
+    });
+    if let Some((index, luid)) = accepted {
+        crate::supervisor::log(
+            "sudovda_render_preference",
+            format_args!("dxgi={index} luid={:08x}{:08x}", luid.HighPart, luid.LowPart),
+        );
+    } else {
+        crate::supervisor::log("sudovda_render_preference", "no_verified_request_accepted");
     }
 }
 
