@@ -81,6 +81,43 @@ namespace {
     narrow.fec(0, 0, 8, 3, 1);
     assert(narrow.ping(time + 1s, 2)->lost == 2);
     assert(narrow.target() == 180 && rate.target() == 10000);
+
+    live_rate desktop(46988);
+    desktop.ping(time, 0);
+    auto interval = [&](bool fresh = true, unsigned delay = 0U) {
+      for (int n = 0; n < 30; ++n) {
+        desktop.sent(800, fresh);
+      }
+      time += 1s;
+      return desktop.ping(time, delay).value();
+    };
+    desktop.repair();
+    assert(interval().target == 35241);  // one startup refresh
+    for (int i = 0; i < 5; ++i) {
+      desktop.fec(i, 0, 10, 6, 1);
+      assert(interval().lost == 1);
+    }
+    assert(desktop.target() == 5922);
+    for (int i = 0; i < 6; ++i) {
+      assert(interval(false).target == 5922);
+    }
+    for (int i = 0; i < 22; ++i) {
+      assert(interval().target <= 46988);
+    }
+    assert(desktop.target() == 46988);
+    for (int i = 0; i < 6; ++i) {
+      interval(false);
+    }
+    assert(desktop.target() == 23494);
+    assert(interval().target == 23494);
+    assert(interval().target > 23494);
+    auto before_stall = desktop.target();
+    time += 5s;
+    assert(!desktop.ping(time, 0));
+    assert(desktop.target() == before_stall);
+    interval();
+    interval(true, 60);
+    assert(interval(true, 60).target < before_stall);
   }
 }  // namespace
 

@@ -1172,10 +1172,13 @@ namespace stream {
     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
       if (auto &rate = session->config.monitor.rate; rate && session->control.peer) {
+        const int previous = rate->target();
         if (auto window = rate->ping(rhremote::live_rate::clock::now(), session->control.peer->roundTripTime)) {
-          BOOST_LOG(debug) << "RHREMOTE_RATE target_kbps=" << window->target << " video_kbps=" << window->kbps
+          auto &level = previous != window->target ? info : debug;
+          BOOST_LOG(level) << "RHREMOTE_RATE target_kbps=" << window->target << " video_kbps=" << window->kbps
                            << " rtt_ms=" << window->rtt << " fec=" << window->recovered
-                           << " lost=" << window->lost << " reason=" << window->reason;
+                           << " lost=" << window->lost << " repairs=" << window->repairs
+                           << " fresh=" << window->fresh << " reason=" << window->reason;
         }
       }
     });
@@ -1892,7 +1895,7 @@ namespace stream {
 
         session->video.lowseq = lowseq;
         if (auto &rate = session->config.monitor.rate) {
-          rate->sent(packet->data_size());
+          rate->sent(packet->data_size(), !frame_is_dupe);
         }
         if (rh_trace) {
           rh_send.at_us = rhremote::frame_tick_us();

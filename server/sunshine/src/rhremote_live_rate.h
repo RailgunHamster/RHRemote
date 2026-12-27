@@ -25,7 +25,9 @@ namespace rhremote {
       int kbps;  ///< Measured encoded payload, excluding wire overhead.
       int rtt;  ///< Smoothed control round trip, milliseconds.
       unsigned recovered;  ///< Reports of corrected packet gaps.
-      unsigned lost;  ///< Unrecoverable FEC blocks or explicit repair requests.
+      unsigned lost;  ///< Unrecoverable FEC blocks.
+      unsigned repairs;  ///< Decoder refresh requests.
+      unsigned fresh;  ///< Non-duplicate captures.
       const char *reason;  ///< Reason for change or hold.
     };
 
@@ -42,14 +44,17 @@ namespace rhremote {
     }
 
     /** @brief Count one successfully sent video frame. @param size Payload bytes. */
-    void sent(std::size_t size) {
+    void sent(std::size_t size, bool captured = true) {
       bytes.fetch_add(size, std::memory_order_relaxed);
       frames.fetch_add(1, std::memory_order_relaxed);
+      if (captured) {
+        fresh_frames.fetch_add(1, std::memory_order_relaxed);
+      }
     }
 
     /** @brief Record an explicit request for decoder recovery on the control thread. */
     void repair() {
-      ++lost;
+      ++repairs;
     }
 
     /**
@@ -94,7 +99,9 @@ namespace rhremote {
         start = now;
         bytes.exchange(0);
         frames.exchange(0);
-        recovered = lost = stable = queued = idle = 0;
+        fresh_frames.exchange(0);
+        recovered = lost = repairs = stable = queued = idle = cooldown = 0;
+        previous_repair = false;
         base = 0;
         return std::nullopt;
       }
@@ -106,40 +113,46 @@ namespace rhremote {
       int next = target();
       const int kbps = static_cast<int>(std::min<uint64_t>(1000000, bytes.exchange(0) * 8 / elapsed));
       const auto count = frames.exchange(0);
+      const auto fresh = fresh_frames.exchange(0);
       const int delay = static_cast<int>(std::min(rtt, 5000U));
       const auto damaged = lost;
       const auto corrected = recovered;
-      recovered = lost = 0;
+      const auto requests = repairs;
+      recovered = lost = repairs = 0;
       const char *reason = "hold";
-      if (delay && (!base || delay < base)) {
-        base = delay;
-      }
-      const bool pressure = base && delay > base + std::max(18, base / 3);
+      // ENet rounds sub-millisecond LAN samples down to zero. The heartbeat
+      // timeout above, not a zero RTT, signals missing feedback.
+      const int measured = std::max(1, delay);
+      base = base ? std::min(base, measured) : measured;
+      const bool pressure = measured > base + std::max(18, base / 3);
       queued = pressure ? std::min(queued + 1, 3U) : 0;
-      const bool active = count >= 5 && kbps >= next / 6;
+      // Small desktop changes need not saturate the current bitrate.
+      const bool active = count >= 5 && fresh && (kbps >= next / 6 || fresh >= 5);
+      const bool needs_repair = requests && (previous_repair || pressure || corrected || requests >= 3);
+      previous_repair = requests != 0;
       idle = !active ? std::min(5U, idle + 1) : 0;
-      if (damaged || corrected >= std::max(3U, count / 10) || (queued >= 2 && active)) {
-        const bool severe = damaged || queued >= 2;
+      if (damaged || needs_repair || corrected >= std::max(3U, count / 10) || (queued >= 2 && active)) {
+        const bool severe = damaged || needs_repair || queued >= 2;
         next = std::max(low, next * (severe ? 70 : 85) / 100);
-        reason = damaged ? "loss" : (queued >= 2 ? "queue" : "fec");
+        reason = damaged ? "loss" : needs_repair ? "repair" : queued >= 2 ? "queue" : "fec";
         stable = queued = 0;
         cooldown = 3;
       } else if (idle >= 4 && next > high / 2) {
         next = std::max(low, high / 2);
         reason = "idle";
         stable = 0;
-      } else if (cooldown || !active || pressure || !delay || corrected) {
+      } else if (cooldown || !active || pressure || requests || corrected > 1) {
         stable = 0;
         if (cooldown) {
           --cooldown;
         }
       } else if (++stable >= 2) {
-        next = std::min(high, next + std::max(100, next / 6));
+        next = std::min(high, next + std::max(100, next / (next < high / 2 ? 3 : 6)));
         reason = "probe";
         stable = 0;
       }
       goal.store(next, std::memory_order_relaxed);
-      return sample {next, kbps, delay, corrected, damaged, reason};
+      return sample {next, kbps, delay, corrected, damaged, requests, fresh, reason};
     }
 
   private:
@@ -148,10 +161,13 @@ namespace rhremote {
     std::atomic<int> goal;  ///< Only the control thread publishes changes.
     std::atomic<uint64_t> bytes {0};  ///< Sender payload since last heartbeat interval.
     std::atomic<unsigned> frames {0};  ///< Number of submitted frames.
+    std::atomic<unsigned> fresh_frames {0};  ///< Non-duplicate frames.
     std::optional<clock::time_point> start;  ///< Interval origin.
     uint32_t last_frame = 0;  ///< Newest FEC frame.
     unsigned seen = 0;  ///< Already counted FEC blocks.
     unsigned lost = 0;  ///< Recovery signals.
+    unsigned repairs = 0;  ///< Explicit decoder requests.
+    bool previous_repair = false;  ///< Consecutive requests suggest persistent damage.
     unsigned recovered = 0;  ///< Correctable packet gaps.
     unsigned stable = 0;  ///< Consecutive clean busy intervals.
     unsigned queued = 0;  ///< Consecutive high-delay intervals.
