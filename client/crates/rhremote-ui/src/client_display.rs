@@ -1,10 +1,35 @@
 //! Resolve one Windows desktop launch before route policy, video or host preparation.
 //! Never change the saved manual dimensions when following the local screen.
 use rhremote_core::Profile;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    SetThreadDpiAwarenessContext,
+};
 use windows::{
     Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*},
     core::{BOOL, PCWSTR},
 };
+
+// Worker threads may inherit DPI virtualization. MonitorFromPoint and
+// GetMonitorInfoW must use the same pixel coordinates as the SDL output.
+struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
+
+impl PhysicalPixels {
+    fn enter() -> Result<Self, String> {
+        // The guard never leaves this synchronous monitor query.
+        let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        if old.0.is_null() {
+            return Err("无法读取本机屏幕的物理像素坐标".into());
+        }
+        Ok(Self(old))
+    }
+}
+
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        unsafe { let _ = SetThreadDpiAwarenessContext(self.0); }
+    }
+}
 
 struct ClientWindow {
     pid: u32,
@@ -84,6 +109,7 @@ pub(super) fn resolve(profile: Profile, window_stream: bool) -> Result<(Profile,
     if window_stream {
         return Ok((profile, String::new()));
     }
+    let _pixels = PhysicalPixels::enter()?;
     let forced = std::env::var("RHREMOTE_CLIENT_DISPLAY_ORIGIN").unwrap_or_default();
     let monitor = if forced.is_empty() {
         client_monitor()
@@ -161,6 +187,27 @@ mod tests {
             resolve(saved.clone(), true).unwrap(),
             (saved, String::new())
         );
+    }
+
+    #[test]
+    fn monitor_query_restores_the_callers_dpi_context() {
+        use windows::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_UNAWARE, GetThreadDpiAwarenessContext,
+        };
+        unsafe {
+            let saved = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
+            assert!(!saved.0.is_null());
+            let _restore = PhysicalPixels(saved);
+            {
+                let _pixels = PhysicalPixels::enter().unwrap();
+                assert!(AreDpiAwarenessContextsEqual(
+                    GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                ).as_bool());
+            }
+            assert!(AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_UNAWARE,
+            ).as_bool());
+        }
     }
 
     #[test]

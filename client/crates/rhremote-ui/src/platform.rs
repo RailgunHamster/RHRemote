@@ -135,6 +135,69 @@ struct LaunchContext {
     cleanup: crate::native_cleanup::Queue,
 }
 
+// On a borderless desktop, DWM already selects a complete frame at refresh.
+// Keep VSync (no DXGI tearing flags) but avoid a second queue before Present.
+#[cfg(windows)]
+fn use_composed_desktop(p: &Value, route: &Value, budget_mbps: u32, args: &Value) -> bool {
+    args["nativeAttempt"] == 1
+        && args["recoveryAttempt"].as_u64().unwrap_or(0) == 0
+        && !args["window"].is_object()
+        && p["vsync"] == true
+        && p["windowMode"] == "borderless"
+        && route == "lan"
+        && budget_mbps >= 45
+        && p["codec"] == "HEVC"
+        && p["decoder"] == "hardware"
+        && p["hdr"] != true
+        && p["width"] == 3840
+        && p["height"] == 2160
+        && p["fps"] == 60
+}
+
+fn presentation_flags(p: &Value, composed: bool) -> [&'static str; 2] {
+    [
+        if composed || p["framePacing"] == false { "--no-frame-pacing" } else { "--frame-pacing" },
+        if p["vsync"] == false { "--no-vsync" } else { "--vsync" },
+    ]
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn composed_desktop_keeps_sync_and_skips_only_the_extra_queue() {
+    let p = json!({"width":3840, "height":2160, "fps":60, "codec":"HEVC",
+                   "decoder":"hardware", "hdr":false, "windowMode":"borderless",
+                   "vsync":true, "framePacing":true});
+    let lan = json!("lan");
+    let first = json!({"nativeAttempt":1});
+    assert!(use_composed_desktop(&p, &lan, 60, &first));
+    assert_eq!(presentation_flags(&p, true), ["--no-frame-pacing", "--vsync"]);
+    assert_eq!(presentation_flags(&p, false), ["--frame-pacing", "--vsync"]);
+    assert_eq!(presentation_flags(&json!({"vsync":false, "framePacing":false}), false),
+               ["--no-frame-pacing", "--no-vsync"]);
+    assert!(!use_composed_desktop(&p, &lan, 6, &first));
+    for args in [
+        json!({}), json!({"nativeAttempt":2}),
+        json!({"nativeAttempt":1, "recoveryAttempt":1}),
+        json!({"nativeAttempt":1, "window":{}}),
+    ] {
+        assert!(!use_composed_desktop(&p, &lan, 60, &args));
+    }
+    for route in ["relay", "internet", "tailscale", "tailscale_relay"] {
+        assert!(!use_composed_desktop(&p, &json!(route), 60, &first));
+    }
+    for (key, value) in [
+        ("codec", json!("AV1")), ("decoder", json!("software")),
+        ("decoder", json!("auto")), ("hdr", json!(true)),
+        ("vsync", json!(false)), ("windowMode", json!("fullscreen")), ("windowMode", json!("windowed")),
+        ("fps", json!(30)), ("width", json!(2560)), ("height", json!(1440)),
+        ("fps", json!(120)), ("width", json!(1920)), ("height", json!(1080)),
+    ] {
+        let mut other = p.clone();
+        other[key] = value;
+        assert!(!use_composed_desktop(&other, &lan, 60, &first));
+    }
+}
+
 // The CLI rejects zero; it is an internal preference value for auto detection.
 fn packet_arguments(size: u32) -> Vec<String> {
     if size == 0 {
@@ -2109,6 +2172,11 @@ impl LaunchContext {
         if let Some(path) = trace {
             command.env("RHREMOTE_STATISTICS_FILE", path);
         }
+        #[cfg(windows)]
+        let composed = use_composed_desktop(p, &network["route"], policy.bitrate_mbps, args);
+        #[cfg(not(windows))]
+        let composed = false;
+        let [pacing, sync] = presentation_flags(p, composed);
         let child = command
             .args([
                 "stream",
@@ -2131,16 +2199,8 @@ impl LaunchContext {
                 } else {
                     "--absolute-mouse"
                 },
-                if p["framePacing"] == false {
-                    "--no-frame-pacing"
-                } else {
-                    "--frame-pacing"
-                },
-                if p["vsync"] == false {
-                    "--no-vsync"
-                } else {
-                    "--vsync"
-                },
+                pacing,
+                sync,
                 if p["playHostAudio"] == false {
                     "--no-audio-on-host"
                 } else {
@@ -2183,6 +2243,7 @@ impl LaunchContext {
                 },
             ])
             .args(packet_arguments(policy.packet_size))
+            .args(composed.then_some("--yuv444"))
             .env(
                 "RHREMOTE_PACKET_AUTO",
                 if policy.packet_size == 0 { "1" } else { "0" },
