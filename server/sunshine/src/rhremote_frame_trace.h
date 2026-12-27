@@ -212,6 +212,14 @@ namespace rhremote {
           }
           out << "}}";
         }
+        const auto &w = row.capture.wgc;
+        if (!row.capture.dxgi_ram && w.complete(row.source.ready_us)) {
+          out << ",\"wgc_handoff\":{\"sequence\":" << w.sequence << ",\"dequeued_us\":" << w.dequeued
+              << ",\"writable_us\":" << w.writable << ",\"posted_us\":" << w.posted
+              << ",\"received_us\":" << w.received << ",\"readable_us\":" << w.readable
+              << ",\"pooled_us\":" << w.pooled << ",\"copied_us\":" << w.copied
+              << ",\"read_retries\":" << w.retries << '}';
+        }
       }
       if (row.stage == frame_stage::encode_end) {
         out << ",\"encoder_work\":";

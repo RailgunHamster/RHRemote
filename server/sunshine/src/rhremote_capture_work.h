@@ -41,8 +41,23 @@ namespace rhremote {
     bool recorded {};  ///< False for an unsupported or unexecuted step, not a measured zero.
   };
 
+  /** @brief One WGC texture handoff, all times in host steady-clock microseconds. */
+  struct wgc_handoff {
+    std::uint64_t sequence {};
+    std::int64_t dequeued {}, writable {}, posted {}, received {}, readable {}, pooled {}, copied {};
+    std::uint32_t retries {};
+
+    /** @brief Ignore missing, interrupted or out-of-order measurements. */
+    constexpr bool complete(std::int64_t ready) const {
+      return sequence && dequeued > 0 && dequeued <= writable && writable <= posted &&
+             posted <= received && received <= readable && readable <= pooled &&
+             pooled <= copied && copied <= ready;
+    }
+  };
+
   /** @brief One successful capture's fixed-size work profile, copied with its original image. */
   struct capture_work {
+    wgc_handoff wgc;  ///< Empty on untraced, local, window and non-WGC paths.
     bool dxgi_ram {};  ///< True only for an enabled and instrumented RAM capture.
     std::int64_t begin_us {}, end_us {};  ///< Whole snapshot call boundaries, excluding the later delivery callback.
     std::array<capture_work_span, static_cast<std::size_t>(capture_work_step::count)> steps {};  ///< No dynamically allocated timing data.

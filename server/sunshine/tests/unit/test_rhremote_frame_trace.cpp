@@ -364,6 +364,40 @@ namespace {
     require(output.substr(encoded, output.find('\n', encoded) - encoded).find("capture_work") == std::string::npos);
   }
 
+  void wgc_handoff_serialization() {
+    std::stringbuf buffer;
+    auto trace = std::make_shared<rhremote::frame_trace>(std::make_unique<std::ostream>(&buffer), "handoff", "client");
+    rhremote::frame_context context;
+    context.trace = trace;
+    context.source = {41, 50, 1000, true};
+    context.fresh = true;
+    context.known = true;
+    rhremote::capture_work work;
+    auto &w = work.wgc;
+    require(!w.complete(1000));
+    w = {7, 100, 105, 110, 110, 800, 805, 850, 3};
+    require(w.complete(850) && !w.complete(849));
+    emit_fixture(trace, rhremote::capture_row(context, work));
+    w.readable = 107;
+    require(!w.complete(1000));
+    emit_fixture(trace, rhremote::capture_row(context, work));
+    w.readable = 800;
+    w.sequence = 0;
+    require(!w.complete(1000));
+    emit_fixture(trace, rhremote::capture_row(context, work));
+    auto unrelated = rhremote::frame_row(context, rhremote::frame_stage::encode_begin, 1);
+    w.sequence = 8;
+    unrelated.capture = work;
+    emit_fixture(trace, unrelated);
+    trace->close();
+    require(trace->wait_closed(5s));
+    const auto output = buffer.str();
+    const auto field = output.find("\"wgc_handoff\"");
+    require(field != std::string::npos && output.find("\"wgc_handoff\"", field + 1) == std::string::npos);
+    require(output.find("\"sequence\":7,\"dequeued_us\":100,\"writable_us\":105,\"posted_us\":110") != std::string::npos);
+    require(output.find("\"received_us\":110,\"readable_us\":800,\"pooled_us\":805,\"copied_us\":850,\"read_retries\":3") != std::string::npos);
+  }
+
   /** @brief Slow disk cannot block producers or cancellation, and bounded overflow is counted. */
   void queue_overflow() {
     gated_buffer buffer;
@@ -820,6 +854,7 @@ int main() {
   source_timestamps();
   capture_work_scopes();
   capture_work_serialization();
+  wgc_handoff_serialization();
   encoder_work_bounds();
   encoder_work_serialization();
   qsv_work_serialization();
@@ -898,6 +933,10 @@ TEST(RhRemoteFrameTrace, ConcurrentProducers) {
 
 TEST(RhRemoteFrameTrace, ConcurrentClose) {
   concurrent_close();
+}
+
+TEST(RhRemoteFrameTrace, WgcHandoffSerialization) {
+  wgc_handoff_serialization();
 }
 
 TEST(RhRemoteFrameTrace, SingleSlotWrap) {

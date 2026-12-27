@@ -9,7 +9,7 @@
 
 namespace rhremote::window_worker {
   constexpr std::uint32_t magic = 0x52485743;  ///< RHWC, never a network protocol.
-  constexpr std::uint32_t version = 2;  ///< Private protocol for a parent and worker from the same executable.
+  constexpr std::uint32_t version = 3;  ///< Private protocol for a parent and worker from the same executable.
   constexpr std::uint32_t bgra = 87, rgba16 = 10;  ///< Supported DXGI texture formats.
 
   /** @brief Avoid waiting an idle interval when the consumer signaled before GPU ownership became available. */
@@ -20,7 +20,8 @@ namespace rhremote::window_worker {
   /** @brief Commands accepted only from the parent's inherited pipe. */
   enum class command : std::uint32_t {
     stop = 1,
-    cursor = 2
+    cursor = 2,
+    timings = 3
   };
   /** @brief Worker results never contain titles, credentials or pixel payloads. */
   enum class kind : std::uint32_t {
@@ -57,6 +58,7 @@ namespace rhremote::window_worker {
     std::uint32_t width = 0, height = 0, format = bgra, stage = 0;  ///< Geometry and failure stage.
     std::uint64_t handle = 0, sequence = 0;  ///< Child-owned shared handle; monotonic frame ordinal.
     std::int64_t timestamp = 0;  ///< SystemRelativeTime in 100-nanosecond units.
+    std::int64_t dequeued_qpc {}, writable_qpc {}, posted_qpc {};  ///< Optional host QPC readings, never scheduling inputs.
   };
 
   /** @brief Bound every shared texture before allocation/open. @param width Width. @param height Height. @param format DXGI enum value. @return Valid bounded capture geometry. */
@@ -102,7 +104,8 @@ namespace rhremote::window_worker {
 
   /** @brief Reject ambiguous commands. @param value Parent control. @return Whether the command is valid. */
   inline bool valid(const control &value) {
-    return value.tag == magic && value.protocol == version && ((value.action == command::stop && value.value == 0) || (value.action == command::cursor && value.value <= 1));
+    return value.tag == magic && value.protocol == version && ((value.action == command::stop && value.value == 0) ||
+           ((value.action == command::cursor || value.action == command::timings) && value.value <= 1));
   }
 
   /** @brief Validate a worker reply before trusting dimensions or handles. @param value Worker message. @return Whether its framing/payload is supported. */

@@ -5,6 +5,7 @@
 #include "window_capture_worker.h"
 
 #include "capture_context.h"
+#include "misc.h"
 #include "src/logging.h"
 #include "src/rhremote_window_worker.h"
 
@@ -299,6 +300,8 @@ namespace platf::window_capture {
         const HANDLE waits[] {arrived->value, wake};
         winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame pending {nullptr};
         std::uint64_t sequence = 0;
+        bool timings = false;
+        std::int64_t dequeued = 0;
         bool stopped = false;
         stage = 6;
         while (!stopped) {
@@ -319,7 +322,12 @@ namespace platf::window_capture {
               stopped = true;
               break;
             }
-            session.IsCursorCaptureEnabled(command.value != 0);
+            if (command.action == wire::command::timings) {
+              timings = request.monitor && command.value;
+              dequeued = 0;
+            } else {
+              session.IsCursorCaptureEnabled(command.value != 0);
+            }
             check(PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr));
           }
           if (stopped) {
@@ -339,6 +347,7 @@ namespace platf::window_capture {
               if (!frame) {
                 break;
               }
+              dequeued = timings ? qpc_counter() : 0;
               if (pending) {
                 pending.Close();
               }
@@ -371,6 +380,7 @@ namespace platf::window_capture {
           if (acquired != S_OK) {
             winrt::throw_hresult(E_FAIL);
           }
+          const auto writable = dequeued ? qpc_counter() : 0;
           try {
             winrt::com_ptr<surface_access_t> access;
             const auto surface = pending.Surface().as<IUnknown>();
@@ -398,6 +408,11 @@ namespace platf::window_capture {
           frame.timestamp = pending.SystemRelativeTime().count();
           pending.Close();
           pending = nullptr;
+          if (dequeued) {
+            frame.dequeued_qpc = dequeued;
+            frame.writable_qpc = writable;
+            frame.posted_qpc = qpc_counter();
+          }
           send(output, frame);
           check(SetEvent(notify));
         }
@@ -442,6 +457,8 @@ namespace platf::window_capture {
     std::optional<bool> cursor;  ///< Send cursor commands only on change.
     std::uint64_t sequence = 0;  ///< Reject stale/reordered frame reports.
     std::optional<wire::response> pending_reply;  ///< Preserve a report if GPU ownership is briefly unavailable.
+    bool timings = false;
+    rhremote::wgc_handoff sample {};
 
     /** @brief Gracefully stop this child, then close the kill-on-close job as a bounded fallback. */
     ~impl_t() {
@@ -691,9 +708,28 @@ namespace platf::window_capture {
         BOOST_LOG(error) << "RHREMOTE_WINDOW_WORKER frame rejected type=" << static_cast<unsigned>(reply->type) << " code=" << reply->status << " stage=" << reply->stage;
         return capture_e::error;
       }
+      if (!impl->pending_reply && impl->timings) {
+        impl->sample = {};
+        // Both processes use the same system QPC. Anchor the child's readings
+        // in the parent's steady clock at first receipt, even across retries.
+        const auto received_qpc = qpc_counter();
+        const auto received = rhremote::capture_work_tick_us();
+        if (reply->dequeued_qpc > 0 && reply->dequeued_qpc <= reply->writable_qpc &&
+            reply->writable_qpc <= reply->posted_qpc && reply->posted_qpc <= received_qpc) {
+          const auto convert = [&](std::int64_t qpc) {
+            return received - std::chrono::duration_cast<std::chrono::microseconds>(qpc_time_difference(received_qpc, qpc)).count();
+          };
+          impl->sample.sequence = reply->sequence;
+          impl->sample.dequeued = convert(reply->dequeued_qpc);
+          impl->sample.writable = convert(reply->writable_qpc);
+          impl->sample.posted = convert(reply->posted_qpc);
+          impl->sample.received = received;
+        }
+      }
       impl->pending_reply = reply;
       const auto acquired = impl->mutex->AcquireSync(1, static_cast<DWORD>(std::max<std::int64_t>(1, timeout.count())));
       if (acquired == WAIT_TIMEOUT) {
+        if (impl->sample.sequence) ++impl->sample.retries;
         return capture_e::timeout;
       }
       if (acquired != S_OK) {
@@ -701,6 +737,7 @@ namespace platf::window_capture {
         return capture_e::error;
       }
       impl->held = true;
+      if (impl->sample.sequence) impl->sample.readable = rhremote::capture_work_tick_us();
       if (impl->desktop && !same_monitor(*impl->desktop)) {
         impl->release();
         return capture_e::reinit;
@@ -722,6 +759,25 @@ namespace platf::window_capture {
 
   capture_e broker_t::release() {
     return impl->release() ? capture_e::ok : capture_e::error;
+  }
+
+  void broker_t::profile(bool enabled) {
+    if (!impl->desktop || impl->timings == enabled) return;
+    impl->sample = {};
+    try {
+      wire::control control {};
+      control.action = wire::command::timings;
+      control.value = enabled ? 1 : 0;
+      send(impl->input.value, control);
+      impl->timings = enabled;
+      SetEvent(impl->wake.value);
+    } catch (...) {
+      // Optional telemetry must not prevent capture.
+    }
+  }
+
+  rhremote::wgc_handoff broker_t::handoff() const {
+    return impl->timings && impl->held && impl->sample.sequence == impl->sequence ? impl->sample : rhremote::wgc_handoff {};
   }
 
   int broker_t::cursor(bool visible) {

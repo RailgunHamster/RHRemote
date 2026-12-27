@@ -38,6 +38,10 @@ namespace platf::window_capture {
     capture_e release();
     /** @brief Change cursor state through the bounded private pipe. @param visible Cursor inclusion. @return Zero on success. */
     int cursor(bool visible);
+    /** @brief Enable CPU timing only for an opted-in desktop trace. */
+    void profile(bool enabled);
+    /** @brief Return timing for the held frame only. */
+    rhremote::wgc_handoff handoff() const;
   };
 
   /** @brief Handle only the private worker command before normal Sunshine startup. @param argc Argument count. @param argv Arguments. @return Worker exit code when selected, otherwise no value. */

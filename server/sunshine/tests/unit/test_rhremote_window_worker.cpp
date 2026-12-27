@@ -62,6 +62,26 @@ TEST(WindowWorkerProtocol, RejectsInvalidNativeIdentityAndPropertyNamespaces) {
   }
 }
 
+TEST(WindowWorkerProtocol, TimingSwitchIsBooleanAndRejectsOldFrames) {
+  using namespace rhremote::window_worker;
+  control toggle {};
+  toggle.action = command::timings;
+  EXPECT_TRUE(valid(toggle));
+  toggle.value = 1;
+  EXPECT_TRUE(valid(toggle));
+  toggle.value = 2;
+  EXPECT_FALSE(valid(toggle));
+  response frame {};
+  frame.type = kind::frame;
+  frame.sequence = 1;
+  frame.timestamp = 12;
+  frame.width = 3840;
+  frame.height = 2160;
+  EXPECT_TRUE(valid(frame));
+  frame.protocol = 2;
+  EXPECT_FALSE(valid(frame));
+}
+
 TEST(WindowWorkerProtocol, RetryOnlyForPendingMonitorTextures) {
   using rhremote::window_worker::wait_ms;
   EXPECT_EQ(wait_ms(true, true), 5u);

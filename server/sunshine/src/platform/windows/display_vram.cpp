@@ -1388,6 +1388,7 @@ namespace platf::dxgi {
     if (window_broker) {
       texture2d_t source;
       uint64_t timestamp {};
+      window_broker->profile(rh_capture_work_enabled);
       if (window_broker->cursor(cursor_visible)) {
         return capture_e::reinit;
       }
@@ -1897,6 +1898,7 @@ namespace platf::dxgi {
   capture_e display_wgc_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
     texture2d_t src;
     uint64_t time_100ns;
+    if (window_broker) window_broker->profile(rh_capture_work_enabled);
     dup.set_cursor_visible(cursor_visible);
     auto capture_status = dup.next_frame(timeout, &src, time_100ns);
     if (capture_status != capture_e::ok) {
@@ -1907,6 +1909,7 @@ namespace platf::dxgi {
   }
 
   capture_e display_vram_t::copy_wgc_frame(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, texture2d_t &src, uint64_t time_100ns) {
+    auto sample = rh_capture_work_enabled && window_broker ? window_broker->handoff() : rhremote::wgc_handoff {};
     const auto age = wgc_frame_age(time_100ns);
     auto frame_timestamp = std::chrono::steady_clock::now() - age;
     D3D11_TEXTURE2D_DESC desc;
@@ -1931,6 +1934,7 @@ namespace platf::dxgi {
       return capture_e::interrupted;
     }
 
+    if (sample.sequence) sample.pooled = rhremote::capture_work_tick_us();
     auto d3d_img = std::static_pointer_cast<img_d3d_t>(img);
     d3d_img->blank = false;  // image is always ready for capture
     if (complete_img(d3d_img.get(), false) == 0) {
@@ -1947,6 +1951,8 @@ namespace platf::dxgi {
     img_out = img;
     if (img_out) {
       img_out->frame_timestamp = frame_timestamp;
+      if (sample.sequence) sample.copied = rhremote::capture_work_tick_us();
+      img_out->rh_capture_work.wgc = sample;
     }
 
     return capture_e::ok;
