@@ -1,4 +1,5 @@
 #include "rhremote_encoder_trace.h"
+#include "rhremote_live_rate.h"
 #include "rhremote_trace.h"
 /**
  * @file src/video.cpp
@@ -567,9 +568,12 @@ namespace video {
      * @brief Initialize an NVENC encode session and take ownership of its device.
      *
      * @param encode_device Encode device.
+     * @param config Initial stream configuration.
      */
-    nvenc_encode_session_t(std::unique_ptr<platf::nvenc_encode_device_t> encode_device):
-        device(std::move(encode_device)) {
+    nvenc_encode_session_t(std::unique_ptr<platf::nvenc_encode_device_t> encode_device, const config_t &config):
+        device(std::move(encode_device)),
+        rate(config.rate),
+        applied(config.bitrate) {
     }
 
     /**
@@ -626,6 +630,19 @@ namespace video {
         return {};
       }
 
+      // Never call the driver from a control or transport callback. The previous
+      // frame has been drained and its bitstream released at this boundary.
+      if (rate) {
+        if (const int target = rate->target(); target != applied) {
+          if (device->nvenc->set_bitrate(target)) {
+            BOOST_LOG(info) << "RHREMOTE_RATE applied_kbps=" << target << " previous_kbps=" << applied << " frame=" << frame_index;
+            applied = target;
+          } else {
+            BOOST_LOG(warning) << "RHREMOTE_RATE unsupported; retaining " << applied << " kbps";
+            rate.reset();
+          }
+        }
+      }
       auto result = device->nvenc->encode_frame(frame_index, force_idr);
       force_idr = false;
       return result;
@@ -633,6 +650,8 @@ namespace video {
 
   private:
     std::unique_ptr<platf::nvenc_encode_device_t> device;
+    std::shared_ptr<rhremote::live_rate> rate;  ///< Control-plane budget for this stream.
+    int applied;  ///< Last rate accepted by the encoder in kbps.
     bool force_idr = false;
   };
 
@@ -2490,7 +2509,7 @@ namespace video {
       return nullptr;
     }
 
-    return std::make_unique<nvenc_encode_session_t>(std::move(encode_device));
+    return std::make_unique<nvenc_encode_session_t>(std::move(encode_device), client_config);
   }
 
   /**

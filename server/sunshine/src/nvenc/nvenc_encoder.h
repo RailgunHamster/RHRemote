@@ -54,6 +54,13 @@ namespace nvenc {
     virtual void destroy_encoder() = 0;
 
     /**
+     * @brief Update the live video budget between completed frames, without a reset.
+     * @param kbps New encoder target in kilobits per second.
+     * @return Whether the driver accepted this change.
+     */
+    virtual bool set_bitrate(std::uint32_t kbps) = 0;
+
+    /**
      * @brief Encode the next frame using the platform-specific input surface.
      *
      * @param frame_index Frame index that uniquely identifies the frame.

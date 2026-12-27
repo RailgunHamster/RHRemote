@@ -672,12 +672,43 @@ namespace NVENC_NAMESPACE {
                      << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
     log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
 
+    live_init = init_params;
+    live_init.encodeConfig = nullptr;
+    live_config = enc_config;
+    live_supported = nvenc->nvEncReconfigureEncoder &&
+                     get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) > 0;
+
     encoder_state = {};
     fail_guard.disable();
     return true;
   }
 
+  bool nvenc_base::set_bitrate(std::uint32_t kbps) {
+    if (!encoder || !live_supported || !kbps || kbps > 300000 || !live_config.rcParams.averageBitRate) {
+      return false;
+    }
+    auto next = live_config;
+    auto &rc = next.rcParams;
+    const auto bps = kbps * 1000U;
+    if (rc.vbvBufferSize) {
+      rc.vbvBufferSize = static_cast<uint32_t>(std::max<uint64_t>(1, uint64_t(rc.vbvBufferSize) * bps / rc.averageBitRate));
+    }
+    rc.averageBitRate = bps;
+    NV_ENC_RECONFIGURE_PARAMS change {};
+    change.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+    change.reInitEncodeParams = live_init;
+    change.reInitEncodeParams.encodeConfig = &next;
+    // Preserve the GOP, reference frames and bitstream buffers.
+    if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &change))) {
+      BOOST_LOG(warning) << "NvEnc: live rate change rejected: " << last_nvenc_error_string;
+      live_supported = false;
+      return false;
+    }
+    return true;
+  }
+
   void nvenc_base::destroy_encoder() {
+    live_supported = false;
     if (output_bitstream) {
       if (nvenc_failed(nvenc->nvEncDestroyBitstreamBuffer(encoder, output_bitstream))) {
         BOOST_LOG(error) << "NvEnc: NvEncDestroyBitstreamBuffer() failed: " << last_nvenc_error_string;

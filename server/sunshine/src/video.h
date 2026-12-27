@@ -23,6 +23,10 @@ extern "C" {
 
 struct AVPacket;
 
+namespace rhremote {
+  class live_rate;
+}
+
 namespace video {
 
   /**
@@ -43,6 +47,7 @@ namespace video {
     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
     std::string initial_display;  ///< Optional per-launch source used only when the capture pipeline is first created.
     std::weak_ptr<rhremote::frame_trace> frame_trace;  ///< Optional per-session recorder; cached configs cannot keep it alive.
+    std::shared_ptr<rhremote::live_rate> rate;  ///< Per-stream controller, absent for legacy clients and probes.
   };
 
   namespace amf {

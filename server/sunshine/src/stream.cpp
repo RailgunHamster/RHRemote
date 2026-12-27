@@ -3,6 +3,7 @@
  * @brief Definitions for the streaming protocols.
  */
 #include "rhremote_frame_trace.h"
+#include "rhremote_live_rate.h"
 #include "rhremote_trace.h"
 #include "rhremote_video_clock.h"
 #include "rhremote_window_capture.h"
@@ -1170,6 +1171,28 @@ namespace stream {
   void controlBroadcastThread(control_server_t *server) {
     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
+      if (auto &rate = session->config.monitor.rate; rate && session->control.peer) {
+        if (auto window = rate->ping(rhremote::live_rate::clock::now(), session->control.peer->roundTripTime)) {
+          BOOST_LOG(debug) << "RHREMOTE_RATE target_kbps=" << window->target << " video_kbps=" << window->kbps
+                           << " rtt_ms=" << window->rtt << " fec=" << window->recovered
+                           << " lost=" << window->lost << " reason=" << window->reason;
+        }
+      }
+    });
+
+    server->map(SS_FRAME_FEC_PTYPE, [](session_t *session, const std::string_view &payload) {
+      auto &rate = session->config.monitor.rate;
+      if (!rate || payload.size() != sizeof(SS_FRAME_FEC_STATUS)) {
+        return;
+      }
+      SS_FRAME_FEC_STATUS report {};
+      std::memcpy(&report, payload.data(), sizeof(report));
+      if (report.multiFecBlockCount > 4 || report.multiFecBlockIndex >= report.multiFecBlockCount ||
+          ntohs(report.receivedParityPackets) > ntohs(report.totalParityPackets)) {
+        return;
+      }
+      rate->fec(ntohl(report.frameIndex), report.multiFecBlockIndex, ntohs(report.totalDataPackets),
+                ntohs(report.receivedDataPackets), ntohs(report.receivedParityPackets));
     });
 
     server->map(packetTypes[IDX_START_A], [&](session_t *session, const std::string_view &payload) {
@@ -1198,11 +1221,17 @@ namespace stream {
 
     server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
+      if (auto &rate = session->config.monitor.rate) {
+        rate->repair();
+      }
 
       session->video.idr_events->raise(true);
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
+      if (auto &rate = session->config.monitor.rate) {
+        rate->repair();
+      }
       auto frames = (std::int64_t *) payload.data();
       auto firstFrame = frames[0];
       auto lastFrame = frames[1];
@@ -1862,6 +1891,9 @@ namespace stream {
         });
 
         session->video.lowseq = lowseq;
+        if (auto &rate = session->config.monitor.rate) {
+          rate->sent(packet->data_size());
+        }
         if (rh_trace) {
           rh_send.at_us = rhremote::frame_tick_us();
           rh_trace->emit(rh_send);
@@ -2364,6 +2396,13 @@ namespace stream {
       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
 
       session->config = config;
+      if (launch_session.ownership && config.monitor.bitrate > 0 && config.monitor.bitrate <= 300000) {
+        auto &monitor = session->config.monitor;
+        if (config::video.max_bitrate > 0) {
+          monitor.bitrate = std::min(monitor.bitrate, config::video.max_bitrate);
+        }
+        monitor.rate = std::make_shared<rhremote::live_rate>(monitor.bitrate);
+      }
       if (launch_session.frame_trace_requested) {
         auto trace_root = std::filesystem::path(config::sunshine.config_file).parent_path();
         if (trace_root.empty()) {

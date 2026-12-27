@@ -75,6 +75,14 @@ namespace NVENC_NAMESPACE {
      */
     bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
 
+    /** @brief Change only rate control on the existing session. @param kbps Video budget. @return Driver acceptance. */
+    bool set_bitrate(std::uint32_t kbps) override;
+
+  private:
+    NV_ENC_INITIALIZE_PARAMS live_init {};  ///< Snapshot without the caller's stack pointer.
+    NV_ENC_CONFIG live_config {};  ///< Original settings, including the single-frame buffer ratio.
+    bool live_supported = false;  ///< Driver advertises dynamic bitrate changes.
+
   protected:
     /**
      * @brief Required. Used for loading NvEnc library and setting `nvenc` variable with `NvEncodeAPICreateInstance()`.
