@@ -48,7 +48,12 @@ public final class RhSync {
     private static JSONArray profileFields(Context context,JSONObject config,String key)throws JSONException{
         JSONObject profiles=config.optJSONObject("profiles");if(profiles==null)return null;
         for(Iterator<String> clients=profiles.keys();clients.hasNext();){String client=clients.next();JSONObject group=profiles.optJSONObject(client);if(group==null)continue;
-            for(Iterator<String> hosts=group.keys();hosts.hasNext();){String host=hosts.next();if(key.equals("profiles."+client+"."+host)){RhProfile profile=RhProfile.fromClientJson(host,group.getJSONObject(host));JSONObject raw=profile.json();JSONArray fields=RhProfileCopy.fields(context,profile,null);for(int i=0;i<fields.length();i++){JSONObject row=fields.getJSONObject(i);row.put("raw",raw.get(row.getString("key")));}return fields;}}
+            for(Iterator<String> hosts=group.keys();hosts.hasNext();){String host=hosts.next();if(key.equals("profiles."+client+"."+host)){RhProfile profile=RhProfile.fromClientJson(host,group.getJSONObject(host));JSONObject raw=profile.json();JSONArray fields=RhProfileCopy.fields(context,profile,null);
+                // Explain old values only when reviewing a synchronization conflict.
+                fields.put(RhActions.obj("key","bitrateAuto","label","旧版自动码率","value",(profile.bitrateAuto?"开启":"关闭")+"（当前版本未启用）"));
+                fields.put(RhActions.obj("key","bitrateMbps","label","旧版手动码率","value",profile.bitrateMbps+" Mbps（当前版本未启用）"));
+                fields.put(RhActions.obj("key","remoteBitrateMbps","label","旧版外网上限","value",profile.remoteBitrateMbps+" Mbps（当前版本未启用）"));
+                for(int i=0;i<fields.length();i++){JSONObject row=fields.getJSONObject(i);row.put("raw",raw.get(row.getString("key")));}return fields;}}
         }
         return null;
     }

@@ -162,7 +162,16 @@ pub(crate) fn conflict_items(local: &SharedConfig, remote: &SharedConfig, keys: 
     fn profile_fields(config:&SharedConfig,key:&str)->Option<Vec<ReviewField>>{
         config.profiles.iter().find_map(|(client,profiles)|profiles.iter().find(|(host,_)|key==format!("profiles.{client}.{host}")).map(|(_,profile)|{
             let mut raw=serde_json::to_value(profile).unwrap();raw["bitrateAuto"]=json!(profile.bitrate_auto);
-            rhremote_core::profile_fields(&profile.to_profile(),None).into_iter().map(|field|ReviewField{raw:raw[&field.key].clone(),key:field.key,label:field.label,value:field.value}).collect()
+            let mut fields: Vec<_> = rhremote_core::profile_fields(&profile.to_profile(),None).into_iter().map(|field|ReviewField{raw:raw[&field.key].clone(),key:field.key,label:field.label,value:field.value}).collect();
+            // Older clients still sync these values. Report real conflicts but never apply them as limits.
+            for (key, label, value) in [
+                ("bitrateAuto", "旧版自动码率", if profile.bitrate_auto { "开启" } else { "关闭" }.to_owned()),
+                ("bitrateMbps", "旧版手动码率", format!("{} Mbps", profile.bitrate_mbps)),
+                ("remoteBitrateMbps", "旧版外网上限", format!("{} Mbps", profile.remote_bitrate_mbps)),
+            ] {
+                fields.push(ReviewField {key:key.into(), label:label.into(), value:format!("{value}（当前版本未启用）"), raw:raw[key].clone()});
+            }
+            fields
         }))
     }
     fn device_name(config: &SharedConfig, id: &str) -> String {

@@ -235,11 +235,11 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn copy_preview_marks_a_preserved_manual_bitrate_and_has_stable_field_identifiers(){
+    fn copy_preview_omits_legacy_rates_and_has_stable_field_identifiers(){
         let profile=crate::Profile{bitrate_auto:true,bitrate_mbps:41,..crate::Profile::default()};
         for platform in [None,Some("windows"),Some("android")]{
             let fields=super::fields(&profile,platform);
-            assert_eq!(fields.iter().find(|field|field.key=="bitrateMbps").unwrap().value,"41 Mbps（手动值，未启用）");
+            assert!(!fields.iter().any(|field|matches!(field.key.as_str(),"bitrateMbps"|"bitrateAuto"|"remoteBitrateMbps")));
             let keys:std::collections::BTreeSet<_>=fields.iter().map(|field|&field.key).collect();assert_eq!(keys.len(),fields.len());
         }
     }
@@ -441,7 +441,7 @@ mod tests {
             action(
                 c,
                 "settings.input",
-                json!({"key":"bitrateMbps","value":"37"}),
+                json!({"key":"fps","value":"37"}),
             );
             preview(c);
             action(c, "app.settings.tab", json!({"tab":"about"}));
@@ -449,13 +449,13 @@ mod tests {
             let s = c.state();
             if choice == "stay" {
                 assert_eq!(s["page"], "profile-copy");
-                assert_eq!(s["settingsInputs"]["bitrateMbps"], "37");
+                assert_eq!(s["settingsInputs"]["fps"], "37");
             } else {
                 assert_eq!(s["page"], "global-settings");
                 assert!(s["profileCopy"].is_null());
                 assert_eq!(
-                    c.profile("host").bitrate_mbps,
-                    if choice == "save" { 37 } else { 25 }
+                    c.profile("host").fps,
+                    if choice == "save" { 37 } else { 30 }
                 );
                 assert_ne!(c.profile("host").width, 1280);
             }

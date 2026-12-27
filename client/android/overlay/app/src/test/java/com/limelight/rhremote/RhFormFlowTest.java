@@ -67,7 +67,7 @@ public class RhFormFlowTest {
         assertTrue(home.goBack());assertEquals("unsaved-device",home.state().getJSONObject("navigationPrompt").getString("kind"));
         AlertDialog dialog=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue(home.state().isNull("navigationPrompt"));assertEquals("37",home.state().getJSONObject("settingsInputs").getString("fps"));
         home.perform("app.settings.tab",RhActions.obj("tab","about"));home.perform("navigation.resolve",RhActions.obj("choice","save"));assertEquals(37,RhProfile.load(activity,"host").fps);assertEquals("about",home.state().getString("settingsTab"));
-        profile();home.perform("settings.input",RhActions.obj("key","fps","value","24"));home.perform("devices.open",RhActions.obj());home.perform("navigation.resolve",RhActions.obj("choice","discard"));assertEquals("devices",home.state().getString("page"));assertEquals(30,RhProfile.load(activity,"host").fps);
+        profile();home.perform("settings.input",RhActions.obj("key","fps","value","24"));home.perform("devices.open",RhActions.obj());home.perform("navigation.resolve",RhActions.obj("choice","discard"));assertEquals("devices",home.state().getString("page"));assertEquals(37,RhProfile.load(activity,"host").fps);
     }
     private void secondDevice()throws Exception{ComputerDetails d=new ComputerDetails();d.uuid="retired-second";d.name="Claw";d.manualAddress=new ComputerDetails.AddressTuple("192.0.2.87",47989);home.update(d);}
     @Test public void aRetiredInputConnectionCannotEditAnotherDevicesDraft()throws Exception{

@@ -44,12 +44,13 @@ public class RhSyncReviewTest {
         legacy.put("clipboardSync",false);
         assertFalse(RhProfile.fromClientJson("host",legacy).clientJson().getBoolean("clipboardSync"));
     }
-    @Test public void copyPreviewSeparatesTheSavedManualRateFromAutomaticMode()throws Exception{
+    @Test public void copyPreviewOmitsRetiredRateControls()throws Exception{
         RhProfile profile=RhProfile.load(context,"host");profile.bitrateAuto=true;profile.bitrateMbps=41;
         for(String platform:new String[]{null,"windows","android"}){
-            JSONArray fields=RhProfileCopy.fields(context,profile,platform);Set<String> keys=new HashSet<>();boolean found=false;
-            for(int i=0;i<fields.length();i++){JSONObject field=fields.getJSONObject(i);assertTrue(keys.add(field.getString("key")));if(field.getString("key").equals("bitrateMbps")){found=true;assertEquals("41 Mbps（手动值，未启用）",field.getString("value"));}}
-            assertTrue(found);
+            JSONArray fields=RhProfileCopy.fields(context,profile,platform);Set<String> keys=new HashSet<>();
+            for(int i=0;i<fields.length();i++){assertTrue(keys.add(fields.getJSONObject(i).getString("key")));}
+            assertTrue(keys.contains("fps"));
+            assertFalse(keys.contains("bitrateAuto"));assertFalse(keys.contains("bitrateMbps"));assertFalse(keys.contains("remoteBitrateMbps"));
         }
     }
 }

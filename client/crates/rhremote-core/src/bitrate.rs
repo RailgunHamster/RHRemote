@@ -28,7 +28,7 @@ mod tests {
     fn starting_rate_matches_cross_client_cases_and_preserves_manual_configuration() {
         let cases:Vec<Value>=serde_json::from_str(include_str!("../../../shared/bitrate-cases.json")).unwrap();
         for case in cases {
-            let profile=Profile{width:case["width"].as_u64().unwrap_or(1920)as u32,height:case["height"].as_u64().unwrap_or(1080)as u32,
+            let profile=Profile{fps:case["fps"].as_u64().unwrap_or(30)as u32,width:case["width"].as_u64().unwrap_or(1920)as u32,height:case["height"].as_u64().unwrap_or(1080)as u32,
                 bitrate_auto:case["auto"].as_bool().unwrap_or(true),bitrate_mbps:case["manual"].as_u64().unwrap_or(25)as u32,
                 remote_bitrate_mbps:case["remoteCap"].as_u64().unwrap_or(0)as u32,..Profile::default()};
             let before=profile.clone();

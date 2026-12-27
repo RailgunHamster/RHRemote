@@ -148,6 +148,7 @@ fn automatic_rate_replaces_numeric_fields_at_both_widths() {
                 assert!(!f.controller.state()["settingsCatalog"].as_array().unwrap().iter().any(|field| field["key"] == key));
             }
             assert_eq!(f.command("settings.input","bitrateMbps=13")["ok"],false);
+            f.input("settings.input", "fps=60");
             f.input("settings.tab","audio");
             f.input("settings.tab","video");
             assert_eq!(f.click("保存","settings.save","")["ok"],true);

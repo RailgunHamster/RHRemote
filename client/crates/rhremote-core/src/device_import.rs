@@ -206,7 +206,7 @@ mod tests {
             true
         );
         assert_eq!(
-            c.dispatch("settings.set", json!({"key":"bitrateMbps","value":28}))["ok"],
+            c.dispatch("settings.set", json!({"key":"fps","value":28}))["ok"],
             true
         );
         assert_eq!(
