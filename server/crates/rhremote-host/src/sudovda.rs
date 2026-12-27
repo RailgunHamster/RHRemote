@@ -18,8 +18,6 @@ use std::{
 use windows::{
     Win32::{
         Devices::DeviceAndDriverInstallation::{
-            CM_Get_DevNode_Status, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL,
-            CM_PROB_FAILED_POST_START, CR_SUCCESS, DN_HAS_PROBLEM,
             DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
             SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList,
             SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
@@ -318,68 +316,8 @@ fn sudovda_instances() -> Vec<(String, u32)> {
     ids
 }
 
-/// Only the present, exact hardware device reporting CM problem 43 is restartable.
-/// Disabled devices have a separate, existing enable path. Missing drivers are not repaired here.
-fn failed_instance(candidates: &[(String, u32)], problem: impl Fn(&str) -> Option<u32>) -> Option<String> {
-    let [(id, flags)] = candidates else { return None };
-    if flags & 1 != 0 || !is_valid_sudovda_instance_id(id) {
-        return None;
-    }
-    (problem(id) == Some(CM_PROB_FAILED_POST_START.0)).then(|| id.clone())
-}
-
-pub(crate) fn failed_sudovda() -> Option<String> {
-    failed_instance(&sudovda_instances(), |id| {
-        let name: Vec<_> = id.encode_utf16().chain(Some(0)).collect();
-        let mut node = 0;
-        let mut flags = Default::default();
-        let mut problem = Default::default();
-        unsafe {
-            if CM_Locate_DevNodeW(&mut node, PCWSTR(name.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS
-                || CM_Get_DevNode_Status(&mut flags, &mut problem, node, 0) != CR_SUCCESS
-                || flags.0 & DN_HAS_PROBLEM.0 == 0
-            {
-                return None;
-            }
-        }
-        Some(problem.0)
-    })
-}
-
-/// Caller holds the host's idle-stream admission gate. Never restart an active monitor.
-pub(crate) fn recover_failed_sudovda(expected: &str) -> Result<(), String> {
-    let mut guard = manager().lock().map_err(|_| "SudoVDA manager lock poisoned")?;
-    if failed_sudovda().as_deref() != Some(expected) {
-        return Err("SudoVDA status changed before recovery".into());
-    }
-    let now = Instant::now();
-    if guard.last_restart.is_some_and(|last| now.duration_since(last) < Duration::from_secs(60)) {
-        return Err("SudoVDA is still reporting device problem 43 after recovery".into());
-    }
-    guard.close_device();
-    if failed_sudovda().as_deref() != Some(expected) {
-        return Err("SudoVDA status changed while releasing the old handle".into());
-    }
-    guard.last_restart = Some(Instant::now());
-    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-    let status = Command::new(Path::new(&root).join("System32\\pnputil.exe"))
-        .args(["/restart-device", expected])
-        .status()
-        .map_err(|e| format!("Cannot restart SudoVDA after device problem 43: {e}"))?;
-    if !status.success() {
-        return Err(format!("Cannot restart SudoVDA after device problem 43 ({status})"));
-    }
-    for _ in 0..16 {
-        if let Ok(handle) = open_device() {
-            check_protocol_compatible(&handle)?;
-            if ping_device(&handle).is_ok() {
-                return Ok(());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    Err("SudoVDA did not recover after device problem 43".into())
-}
+mod recovery;
+pub(crate) use recovery::{failed_sudovda, recover_failed_sudovda};
 
 fn open_device() -> Result<DeviceHandle, String> {
     unsafe {
@@ -900,19 +838,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn crash_recovery_requires_exact_hardware_and_one_enabled_failed_device() {
+    fn crash_recovery_requires_exact_hardware_id() {
         assert!(exact_sudovda_id("other\0ROOT\\SUDOMAKER\\SUDOVDA\0\0"));
         assert!(!exact_sudovda_id("ROOT\\SUDOMAKER\\SUDOVDA2\0"));
-        let id = "ROOT\\DISPLAY\\0002".to_owned();
-        let valid = vec![(id.clone(), 0)];
-        assert_eq!(failed_instance(&valid, |_| Some(43)), Some(id.clone()));
-        for problem in [None, Some(0), Some(22), Some(10), Some(31)] {
-            assert!(failed_instance(&valid, |_| problem).is_none());
-        }
-        assert!(failed_instance(&[], |_| Some(43)).is_none());
-        assert!(failed_instance(&[(id.clone(), 1)], |_| Some(43)).is_none());
-        assert!(failed_instance(&[(id.clone(), 0), (id, 0)], |_| Some(43)).is_none());
-        assert!(failed_instance(&[("PCI\\DISPLAY\\0001".into(), 0)], |_| Some(43)).is_none());
     }
 
     #[test]
