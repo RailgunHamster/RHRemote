@@ -58,6 +58,44 @@ class MediaWindowAnalysisTest(unittest.TestCase):
         self.assertEqual(stats["phases"]["move"]["fps"], 25)
         self.assertFalse(stats["passed"])
 
+    def test_slowest_second_checks_microsecond_edges_ties_and_silence(self):
+        self.assertIsNone(analysis.slowest_second([], 1, 1_000_000))
+        self.assertEqual(analysis.slowest_second([], 9, 1_000_009),
+                         dict(distinct_sources=0, phase_offset_us=0))
+        self.assertEqual(analysis.slowest_second([9, 9, 1_000_009], 9, 1_000_010),
+                         dict(distinct_sources=1, phase_offset_us=1))
+        self.assertEqual(analysis.slowest_second([300, 300, 900], 0, 1_000_901),
+                         dict(distinct_sources=0, phase_offset_us=901))
+
+    def test_desktop_rejects_slow_rolling_second_split_across_whole_seconds(self):
+        case, result, events, rows = self.desktop_data()
+        case.update(measurementEndUs=3_000_000, motionEndUs=3_000_000)
+        for i in range(100, 150):
+            events.append(dict(event="render_return", frame=i + 1, ts_us=i * 20_000))
+            rows.append(dict(rows[0], frame=i + 1, source=i + 1))
+        # Both fixed seconds pass, but across the boundary there are only 29 new captures.
+        for i in range(79, 120, 2):
+            rows[i]["source"] = rows[i - 1]["source"]
+        stats = analysis.desktop_motion(case, result, events, rows, 30, 200)
+        move = stats["phases"]["move"]
+        self.assertEqual(move["fps"], 39.5)
+        self.assertEqual(move["longest_gap_ms"], 40)
+        self.assertEqual(move["slowest_second"]["distinct_sources"], 29)
+        self.assertFalse(stats["passed"])
+        rows[79]["source"] = 80
+        self.assertTrue(analysis.desktop_motion(case, result, events, rows, 30, 200)["passed"])
+
+    def test_desktop_needs_a_full_second_per_phase_and_valid_source_ids(self):
+        case, result, events, rows = self.desktop_data()
+        for source in [None, True, -1, "7", 7.5]:
+            rows[6]["source"] = source
+            stats = analysis.desktop_motion(case, result, events, rows, 30, 200)
+            self.assertFalse(stats["valid_metadata"])
+            self.assertFalse(stats["passed"])
+        rows[6]["source"] = 7
+        case["motionSplitUs"] -= 1
+        self.assertFalse(analysis.desktop_motion(case, result, events, rows, 30, 200)["passed"])
+
     def test_desktop_freeze_across_phase_transition_and_exact_limit(self):
         case, result, events, rows = self.desktop_data()
         del events[46:55]

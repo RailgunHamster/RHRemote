@@ -75,6 +75,33 @@ def motion_check(result, limit_ms):
     return {"limit_ms": limit_ms, "passed": passed, "valid_metadata": valid}
 
 
+def slowest_second(stamps, left, right):
+    """Fewest first renders in any complete [t, t + 1s) on the client clock.
+
+    The count can drop only just after a render leaves the interval. Check
+    those integer microseconds and the leading edge, including a silent tail.
+    The input is sorted, already de-duplicated by capture ID, and in phase.
+    """
+    second = 1_000_000
+    if right - left < second:
+        return None
+    start = left
+    first = end = 0
+    fewest = len(stamps) + 1
+    while start + second <= right:
+        while first < len(stamps) and stamps[first] < start:
+            first += 1
+        while end < len(stamps) and stamps[end] < start + second:
+            end += 1
+        count = end - first
+        if count < fewest:
+            fewest, offset = count, start - left
+        if not count:
+            break
+        start = stamps[first] + 1
+    return {"distinct_sources": fewest, "phase_offset_us": offset}
+
+
 def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
     """Check a two-phase scroll/drag run entirely on the client clock."""
     if not math.isfinite(min_fps) or min_fps <= 0:
@@ -109,6 +136,10 @@ def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
                 valid = False
             continue
         source = frame.get("source")
+        if type(source) is not int or source < 0:
+            if t >= lo:
+                valid = False
+            continue
         if source and source not in seen:
             seen.add(source)
             if t >= lo:
@@ -119,8 +150,11 @@ def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
         edges = [left, *stamps, right]
         gap = max(b - a for a, b in zip(edges, edges[1:])) / 1000
         rate = len(stamps) * 1e6 / (right - left)
+        slowest = slowest_second(stamps, left, right)
         phases[name] = {"fps": rate, "longest_gap_ms": gap, "distinct_sources": len(stamps),
-                        "passed": len(stamps) >= 2 and rate >= min_fps and gap <= max_gap_ms}
+                        "slowest_second": slowest,
+                        "passed": (len(stamps) >= 2 and rate >= min_fps and gap <= max_gap_ms
+                                   and slowest is not None and slowest["distinct_sources"] >= min_fps)}
     # Also check the transition, since splitting a freeze could hide it.
     edges = [lo, *changes, hi]
     gap = max(b - a for a, b in zip(edges, edges[1:])) / 1000
@@ -263,7 +297,8 @@ def main():
     parser.add_argument("--max-source-gap-ms", type=float,
                         help="For continuous motion only. Fail if rendered capture IDs stall beyond this limit or evidence is insufficient.")
     parser.add_argument("--min-desktop-fps", type=float,
-                        help="Check scroll and move separately. Requires motionStartUs, motionSplitUs, motionEndUs and --max-source-gap-ms.")
+                        help="Require both the phase average and every full rolling second to meet the minimum. "
+                             "Each phase needs at least one second, motionStartUs, motionSplitUs, motionEndUs and --max-source-gap-ms.")
     args = parser.parse_args()
     if args.min_desktop_fps is not None and args.max_source_gap_ms is None:
         parser.error("--min-desktop-fps requires --max-source-gap-ms")
