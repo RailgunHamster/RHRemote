@@ -75,6 +75,53 @@ def motion_check(result, limit_ms):
     return {"limit_ms": limit_ms, "passed": passed, "valid_metadata": valid}
 
 
+def desktop_motion(case, result, events, host_rows, min_fps, max_gap_ms):
+    """Check a two-phase scroll/drag run entirely on the client clock."""
+    if not math.isfinite(min_fps) or min_fps <= 0:
+        raise ValueError("Expected a positive finite minimum source rate")
+    overall = motion_check(result, max_gap_ms)
+    lo, hi = case["measurementStartUs"], case["measurementEndUs"]
+    start, split, stop = case["motionStartUs"], case["motionSplitUs"], case["motionEndUs"]
+    if not (start <= lo < split < hi <= stop):
+        raise ValueError("Desktop motion phases must span the measurement interval")
+    # Reject an encoder restart even if the new process resets its source IDs.
+    sends = [r for r in host_rows if r["event"] == "send_end"]
+    generations = {r["generation"] for r in sends}
+    sent = {r["frame"]: r for r in sends}
+    valid = (overall["valid_metadata"] and len(generations) == 1 and len(sent) == len(sends)
+             and not result["host_frame_numbers_absent_from_client_window"])
+    seen = set()
+    changes = []
+    for r in sorted((ev for ev in events if ev["event"] == "render_return"), key=lambda ev: ev["ts_us"]):
+        t = r["ts_us"]
+        if t >= hi:
+            break
+        frame = sent.get(r["frame"])
+        if not frame or not frame.get("metadata_known"):
+            if t >= lo:
+                valid = False
+            continue
+        source = frame.get("source")
+        if source and source not in seen:
+            seen.add(source)
+            if t >= lo:
+                changes.append(t)
+    phases = {}
+    for name, left, right in (("scroll", lo, split), ("move", split, hi)):
+        stamps = [t for t in changes if left <= t < right]
+        edges = [left, *stamps, right]
+        gap = max(b - a for a, b in zip(edges, edges[1:])) / 1000
+        rate = len(stamps) * 1e6 / (right - left)
+        phases[name] = {"fps": rate, "longest_gap_ms": gap, "distinct_sources": len(stamps),
+                        "passed": len(stamps) >= 2 and rate >= min_fps and gap <= max_gap_ms}
+    # Also check the transition, since splitting a freeze could hide it.
+    edges = [lo, *changes, hi]
+    gap = max(b - a for a, b in zip(edges, edges[1:])) / 1000
+    return {"passed": valid and gap <= max_gap_ms and all(p["passed"] for p in phases.values()),
+            "valid_metadata": valid, "encoder_generations": len(generations), "phases": phases,
+            "longest_gap_ms": gap, "min_fps": min_fps, "max_gap_ms": max_gap_ms}
+
+
 def analyze(case, events, host_rows, parse_issues=None):
     lo, hi = case["measurementStartUs"], case["measurementEndUs"]
     if any(type(v) not in (int, float) or not math.isfinite(v) for v in (lo, hi)) or hi <= lo:
@@ -207,7 +254,11 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--max-source-gap-ms", type=float,
                         help="For continuous motion only. Fail if rendered capture IDs stall beyond this limit or evidence is insufficient.")
+    parser.add_argument("--min-desktop-fps", type=float,
+                        help="Check scroll and move separately. Requires motionStartUs, motionSplitUs, motionEndUs and --max-source-gap-ms.")
     args = parser.parse_args()
+    if args.min_desktop_fps is not None and args.max_source_gap_ms is None:
+        parser.error("--min-desktop-fps requires --max-source-gap-ms")
     case = json.loads(args.case.read_text(encoding="utf-8-sig"))
     if case["result"] != "PASS":
         raise ValueError("Media capture failed; it cannot be presented as a completed window")
@@ -235,6 +286,8 @@ def main():
     result = analyze(case, events, rows, parse_issues)
     if args.max_source_gap_ms is not None:
         result["motion_check"] = motion_check(result, args.max_source_gap_ms)
+        if args.min_desktop_fps is not None:
+            result["desktop_motion"] = desktop_motion(case, result, events, rows, args.min_desktop_fps, args.max_source_gap_ms)
     result["host_input"] = identity
     result["case_file"] = str(args.case.resolve())
     destination = args.output or args.case.with_suffix(".window.json")
@@ -247,7 +300,7 @@ def main():
                       "motion_check": result.get("motion_check"),
                       "host_send": result["host_sender_cadence"]["send_return"],
                       "host_udp_payload_mbps": result["host_udp_payload_mbps"]}, indent=2))
-    if "motion_check" in result and not result["motion_check"]["passed"]:
+    if any(not result[key]["passed"] for key in ("motion_check", "desktop_motion") if key in result):
         raise SystemExit(2)
 
 

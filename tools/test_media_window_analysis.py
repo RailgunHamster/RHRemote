@@ -37,6 +37,64 @@ def case_and_frames():
 
 
 class MediaWindowAnalysisTest(unittest.TestCase):
+    @staticmethod
+    def desktop_data():
+        case = dict(measurementStartUs=0, measurementEndUs=2_000_000,
+                    motionStartUs=0, motionSplitUs=1_000_000, motionEndUs=2_000_000)
+        result = dict(window_host_complete=True, host_frame_numbers_absent_from_client_window=[],
+                      client_source_progress=dict(unknown_metadata=0, longest_gap_ms=20, distinct_capture_ids=100))
+        events = [dict(event="render_return", frame=n + 1, ts_us=n * 20_000) for n in range(100)]
+        rows = [dict(event="send_end", frame=n + 1, source=n + 1, generation=3, metadata_known=True)
+                for n in range(100)]
+        return case, result, events, rows
+
+    def test_desktop_phase_rate_rejects_a_slow_drag_hidden_by_fast_scrolling(self):
+        case, result, events, rows = self.desktop_data()
+        self.assertTrue(analysis.desktop_motion(case, result, events, rows, 30, 200)["passed"])
+        for i in range(51, 100, 2):
+            rows[i]["source"] = rows[i-1]["source"]
+        stats = analysis.desktop_motion(case, result, events, rows, 30, 200)
+        self.assertEqual(stats["phases"]["scroll"]["fps"], 50)
+        self.assertEqual(stats["phases"]["move"]["fps"], 25)
+        self.assertFalse(stats["passed"])
+
+    def test_desktop_freeze_across_phase_transition_and_exact_limit(self):
+        case, result, events, rows = self.desktop_data()
+        del events[46:55]
+        self.assertTrue(analysis.desktop_motion(case, result, events, rows, 30, 200)["passed"])
+        events[46]["ts_us"] += 1
+        stats = analysis.desktop_motion(case, result, events, rows, 30, 200)
+        self.assertTrue(all(p["passed"] for p in stats["phases"].values()))
+        self.assertFalse(stats["passed"])
+
+    def test_desktop_rejects_missing_or_ambiguous_sources_and_rebuilds(self):
+        for change in ("metadata", "unknown", "restart", "missing", "ambiguous"):
+            case, result, events, rows = self.desktop_data()
+            if change == "metadata":
+                rows[45]["metadata_known"] = False
+            elif change == "unknown":
+                events[75]["frame"] = 3000
+            elif change == "restart":
+                rows[0]["generation"] = 2
+            elif change == "missing":
+                result["host_frame_numbers_absent_from_client_window"] = [45]
+            else:
+                rows.append(rows[6])
+            self.assertFalse(analysis.desktop_motion(case, result, events, rows, 30, 200)["passed"], change)
+
+    def test_desktop_never_counts_priming_or_previous_phases_twice(self):
+        case, result, events, rows = self.desktop_data()
+        rows[0]["source"] = 0
+        rows[50]["source"] = rows[49]["source"]
+        events.append(dict(event="render_return", frame=99, ts_us=-1))
+        stats = analysis.desktop_motion(case, result, events, rows, 30, 200)
+        self.assertEqual(stats["phases"]["scroll"]["distinct_sources"], 49)
+        self.assertEqual(stats["phases"]["move"]["distinct_sources"], 48)
+        self.assertTrue(stats["passed"])
+        case["motionSplitUs"] = case["measurementEndUs"]
+        with self.assertRaises(ValueError):
+            analysis.desktop_motion(case, result, events, rows, 30, 200)
+
     def test_reports_motion_separately_from_transport_and_uses_both_edges(self):
         case, events, rows = case_and_frames()
         result = analysis.analyze(case, events, rows)
